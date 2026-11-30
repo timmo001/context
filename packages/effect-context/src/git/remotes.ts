@@ -30,3 +30,36 @@ export function parseDefaultBranch(ref: string, remote: string): string | null {
 
   return ref.slice(prefix.length) || null;
 }
+
+/**
+ * `[HOST/]OWNER/REPO` for a git remote URL, with the host left out for
+ * github.com, or `null` when the URL names no owner and repository.
+ */
+export function parseRemoteRepository(url: string): string | null {
+  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/.exec(url);
+
+  const parts = scp
+    ? { host: scp[1] ?? "", path: scp[2] ?? "" }
+    : (() => {
+        try {
+          const parsed = new URL(url);
+
+          return { host: parsed.hostname, path: parsed.pathname };
+        } catch {
+          return null;
+        }
+      })();
+
+  if (!parts) return null;
+
+  const [owner, name] = parts.path
+    .replace(/\.git\/?$/, "")
+    .split("/")
+    .filter(Boolean);
+
+  if (!owner || !name || !parts.host) return null;
+
+  return parts.host === "github.com"
+    ? `${owner}/${name}`
+    : `${parts.host}/${owner}/${name}`;
+}

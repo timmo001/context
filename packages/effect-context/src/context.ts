@@ -1,5 +1,5 @@
 import { NodeServices } from "@effect/platform-node";
-import { layer as ghLayer } from "@timmo001/effect-gh";
+import { Auth } from "@timmo001/effect-gh";
 import { Effect, Layer, type FileSystem } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { resolve } from "node:path";
@@ -17,10 +17,7 @@ import {
   GitHub,
   type GitHubSettings,
 } from "./git/services/GitHub.js";
-import {
-  DEFAULT_COMMAND_MAX_OUTPUT_BYTES,
-  DEFAULT_COMMAND_TIMEOUT_MS,
-} from "./lib/env.js";
+import { DEFAULT_COMMAND_TIMEOUT_MS } from "./lib/env.js";
 import { CommandExecutor } from "./services/CommandExecutor.js";
 import { detectStack } from "./stack/context/detect.js";
 import {
@@ -34,7 +31,7 @@ import {
 
 /** Options for {@link gitContext}: the repository directory plus any option overrides. */
 export type GitContextOptions = Partial<BranchContextOptions> & {
-  /** Directory every git and `gh` call runs in. */
+  /** Directory every git call runs in. */
   readonly cwd: string;
 };
 
@@ -85,7 +82,7 @@ export function stackContext(
 
 /** Options for {@link ContextLayer.make}. */
 export interface ContextLayerOptions {
-  /** Default working directory for every git and `gh` command. */
+  /** Default working directory for every git command. */
   readonly cwd: string;
   /** GitHub retry and rate-limit overrides on {@link GITHUB_DEFAULTS}. */
   readonly github?: Partial<GitHubSettings>;
@@ -94,19 +91,18 @@ export interface ContextLayerOptions {
 /** Layers that provide everything {@link gitContext} and {@link stackContext} need. */
 export const ContextLayer = {
   /**
-   * Provide {@link CommandExecutor} and {@link GitHub}, both running commands
-   * in `cwd`, on top of the Node platform services.
+   * Provide {@link CommandExecutor}, running commands in `cwd`, and
+   * {@link GitHub}, signed in with the gh CLI's token, on top of the Node
+   * platform services.
    */
   make: (options: ContextLayerOptions) =>
     Layer.mergeAll(
       CommandExecutor.layerAt(options.cwd),
-      GitHub.layer({ ...GITHUB_DEFAULTS, ...options.github }).pipe(
-        Layer.provide(
-          ghLayer({
-            cwd: options.cwd,
-            timeout: DEFAULT_COMMAND_TIMEOUT_MS,
-            maxOutputBytes: DEFAULT_COMMAND_MAX_OUTPUT_BYTES,
-          }),
+      GitHub.layer(
+        { ...GITHUB_DEFAULTS, ...options.github },
+        Auth.layerFromGhCli(
+          { timeout: DEFAULT_COMMAND_TIMEOUT_MS },
+          { timeout: DEFAULT_COMMAND_TIMEOUT_MS },
         ),
       ),
     ).pipe(Layer.provideMerge(NodeServices.layer)),

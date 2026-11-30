@@ -7,12 +7,17 @@ import {
   PR_LIMITS,
   type GitHubService,
 } from "@timmo001/effect-context";
-import { failure, makeGitHub, success } from "./helpers/gh.js";
+import {
+  failure,
+  makeGitHub,
+  searchData,
+  type FakeResponse,
+  type RecordedRequest,
+} from "./helpers/gh.js";
 
-const fields =
-  "--json=number,state,title,url,isDraft,mergeStateStatus,headRefName,baseRefName,reviewDecision,body,comments,labels,reviews";
+const target = { repository: "owner/repo", branch: "feature" };
 
-const summaryResponse = {
+const pullResponse = {
   number: 42,
   state: "OPEN",
   title: "Improve context",
@@ -23,37 +28,75 @@ const summaryResponse = {
   baseRefName: "trunk",
   reviewDecision: "REVIEW_REQUIRED",
   body: "Description",
-  comments: [],
-  reviews: [],
-  labels: [],
+  comments: { nodes: [] },
+  reviews: { nodes: [] },
+  labels: { nodes: [] },
 };
 
-const check = (name: string, bucket: string) => ({
+const conclusions = {
+  pass: { status: "COMPLETED", conclusion: "SUCCESS" },
+  fail: { status: "COMPLETED", conclusion: "FAILURE" },
+  pending: { status: "IN_PROGRESS", conclusion: null },
+} as const;
+
+const checkRun = (name: string, bucket: keyof typeof conclusions) => ({
+  isRequired: false,
   name,
-  state: bucket.toUpperCase(),
-  bucket,
-  link: "",
-  workflow: null,
+  ...conclusions[bucket],
+  detailsUrl: null,
+  checkSuite: { workflowRun: null },
 });
+
+const checksData = (contexts: readonly unknown[]): FakeResponse => ({
+  body: {
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  statusCheckRollup: { contexts: { nodes: contexts } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  },
+});
+
+const isChecksQuery = (request: RecordedRequest) =>
+  request.body?.query?.includes("statusCheckRollup") === true;
+
+function respondWith(
+  pulls: readonly unknown[],
+  checks: FakeResponse = checksData([]),
+) {
+  return (request: RecordedRequest) =>
+    isChecksQuery(request) ? checks : searchData(pulls);
+}
 
 function collect(github: GitHubService, options = GIT_CONTEXT_DEFAULTS) {
   return Effect.runPromise(
-    collectPullRequest(options).pipe(Effect.provideService(GitHub, github)),
+    collectPullRequest(options, target).pipe(
+      Effect.provideService(GitHub, github),
+    ),
   );
 }
 
 describe("collectPullRequest", () => {
-  test("reads the pull request and its checks through typed operations", async () => {
-    const commands: string[][] = [];
+  test("finds the branch's pull request and reads its checks", async () => {
+    const requests: RecordedRequest[] = [];
 
-    const github = await makeGitHub((args) => {
-      commands.push([...args]);
+    const github = await makeGitHub((request) => {
+      requests.push(request);
 
-      return success(
-        JSON.stringify(
-          args[1] === "view" ? summaryResponse : [check("build", "pass")],
-        ),
-      );
+      return respondWith(
+        [pullResponse],
+        checksData([checkRun("build", "pass")]),
+      )(request);
     });
 
     const result = await collect(github, {
@@ -64,44 +107,59 @@ describe("collectPullRequest", () => {
       checks: true,
     });
 
-    expect(commands).toEqual([
-      ["pr", "view", fields],
-      [
-        "pr",
-        "checks",
-        "--repo=owner/repo",
-        "--json=name,state,bucket,link,workflow",
-        "--",
-        "42",
-      ],
+    expect(requests.map((request) => request.path)).toEqual([
+      "graphql",
+      "graphql",
     ]);
+    expect(requests[0]?.body?.variables).toMatchObject({
+      q: "repo:owner/repo is:pr head:feature sort:created-desc",
+    });
+    expect(requests[1]?.body?.variables).toEqual({
+      owner: "owner",
+      name: "repo",
+      number: 42,
+    });
+    expect(result.data?.summary.number).toBe(42);
     expect(result.data?.checks).toBe("build\tpass");
+    expect(result.warnings).toEqual([]);
+  });
+
+  test("prefers an open pull request with the exact branch name", async () => {
+    const github = await makeGitHub(
+      respondWith([
+        { ...pullResponse, number: 50, headRefName: "feature-two" },
+        { ...pullResponse, number: 41, state: "MERGED" },
+        pullResponse,
+      ]),
+    );
+
+    expect((await collect(github)).data?.summary.number).toBe(42);
   });
 
   test("silently handles branches without a pull request", async () => {
-    const github = await makeGitHub(() =>
-      failure("No pull requests found for branch FEATURE"),
-    );
+    const github = await makeGitHub(respondWith([]));
 
     expect(await collect(github)).toEqual({ data: null, warnings: [] });
   });
 
   test("reports unexpected GitHub failures", async () => {
-    const github = await makeGitHub(() => failure("authentication failed"));
+    const github = await makeGitHub(() => failure(401, "Bad credentials"));
 
-    expect(await collect(github)).toEqual({
-      data: null,
-      warnings: ["Unable to read PR details: authentication failed"],
-    });
+    const result = await collect(github);
+
+    expect(result.data).toBeNull();
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toStartWith("Unable to read PR details:");
+    expect(result.warnings[0]).toContain("Bad credentials");
   });
 
   test("reports responses that do not match the pull request fields", async () => {
     for (const response of [
       "unexpected",
-      { number: 42 },
-      { ...summaryResponse, state: 123, labels: [false] },
+      { number: 42, headRefName: "feature" },
+      { ...pullResponse, state: 123, labels: { nodes: [false] } },
     ]) {
-      const github = await makeGitHub(() => success(JSON.stringify(response)));
+      const github = await makeGitHub(respondWith([response]));
 
       const result = await collect(github);
 
@@ -111,14 +169,26 @@ describe("collectPullRequest", () => {
     }
   });
 
-  test.each(["fail", "pending"])("keeps %s checks as data", async (bucket) => {
-    const github = await makeGitHub((args) =>
-      args[1] === "view"
-        ? success(JSON.stringify(summaryResponse))
-        : failure("check status", {
-            stdout: JSON.stringify([check("build", bucket)]),
-            exitCode: bucket === "pending" ? 8 : 1,
-          }),
+  test.each(["fail", "pending"] as const)(
+    "keeps %s checks as data",
+    async (bucket) => {
+      const github = await makeGitHub(
+        respondWith([pullResponse], checksData([checkRun("build", bucket)])),
+      );
+
+      const result = await collect(github, {
+        ...GIT_CONTEXT_DEFAULTS,
+        checks: true,
+      });
+
+      expect(result.data?.checks).toBe(`build\t${bucket}`);
+      expect(result.warnings).toEqual([]);
+    },
+  );
+
+  test("warns when the checks can't be read", async () => {
+    const github = await makeGitHub(
+      respondWith([pullResponse], failure(502, "Bad Gateway")),
     );
 
     const result = await collect(github, {
@@ -126,8 +196,10 @@ describe("collectPullRequest", () => {
       checks: true,
     });
 
-    expect(result.data?.checks).toBe(`build\t${bucket}`);
-    expect(result.warnings).toEqual([]);
+    expect(result.data?.summary.number).toBe(42);
+    expect(result.data?.checks).toBeUndefined();
+    expect(result.warnings).toHaveLength(1);
+    expect(result.warnings[0]).toStartWith("Unable to read PR checks:");
   });
 
   test("bounds every optional text section and aggregate list", async () => {
@@ -156,24 +228,23 @@ describe("collectPullRequest", () => {
 
     const checks = Array.from(
       { length: Math.ceil(PR_LIMITS.checks / 8) + 1 },
-      (_, index) => check(`check-${index}`, "pass"),
+      (_, index) => checkRun(`check-${index}`, "pass"),
     );
 
-    const github = await makeGitHub((args) =>
-      success(
-        JSON.stringify(
-          args[1] === "view"
-            ? {
-                ...summaryResponse,
-                title: "t".repeat(PR_LIMITS.title + 1),
-                url: `https://github.com/owner/repo/pull/42?${"u".repeat(PR_LIMITS.url)}`,
-                body: "d".repeat(PR_LIMITS.body + 1),
-                comments,
-                reviews,
-                labels,
-              }
-            : checks,
-        ),
+    const github = await makeGitHub(
+      respondWith(
+        [
+          {
+            ...pullResponse,
+            title: "t".repeat(PR_LIMITS.title + 1),
+            url: `https://github.com/owner/repo/pull/42?${"u".repeat(PR_LIMITS.url)}`,
+            body: "d".repeat(PR_LIMITS.body + 1),
+            comments: { nodes: comments },
+            reviews: { nodes: reviews },
+            labels: { nodes: labels },
+          },
+        ],
+        checksData(checks),
       ),
     );
 

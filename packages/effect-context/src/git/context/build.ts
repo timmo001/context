@@ -15,7 +15,11 @@ import {
 import { gitOutput as runGitOutput } from "../../lib/git.js";
 import { escapeTextControls } from "../../lib/text.js";
 import { GitHub } from "../services/GitHub.js";
-import { parseDefaultBranch, resolveDefaultRemote } from "../remotes.js";
+import {
+  parseDefaultBranch,
+  parseRemoteRepository,
+  resolveDefaultRemote,
+} from "../remotes.js";
 import { formatRelativeTimeAgo } from "../services/relativeTime.js";
 import { collectPullRequest } from "./pullRequest.js";
 import {
@@ -212,7 +216,7 @@ function sanitiseRemoteUrl(url: string): string {
 /**
  * Build the full structured branch-context snapshot. Mandatory Git collection
  * failures propagate; a missing worktree resolves to `{ inRepo: false }` and PR
- * collection failures degrade to warnings. A `cwd` runs every git and `gh`
+ * collection failures degrade to warnings. A `cwd` runs every git
  * call there instead of the services' default working directory.
  */
 export function buildBranchContext(
@@ -351,13 +355,29 @@ export function buildBranchContext(
       defaultRefExists,
     });
 
+    const wantsPullRequest =
+      options.pullRequest && branch !== "" && onDefaultBranch === false;
+
+    const remoteUrl =
+      wantsPullRequest && remote
+        ? yield* probeGit(["remote", "get-url", remote])
+        : null;
+
+    const repository = remoteUrl ? parseRemoteRepository(remoteUrl) : null;
+
     const prResult: {
       data: PullRequestData | null;
       warnings: readonly string[];
     } =
-      options.pullRequest && branch && onDefaultBranch === false
-        ? yield* collectPullRequest(options, cwd)
+      wantsPullRequest && repository
+        ? yield* collectPullRequest(options, { repository, branch })
         : { data: null, warnings: [] };
+
+    if (wantsPullRequest && !repository) {
+      warnings.push(
+        "Skipped pull request collection: the default remote is not a GitHub repository.",
+      );
+    }
 
     if (options.pullRequest && branch && onDefaultBranch === null) {
       warnings.push(

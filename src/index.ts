@@ -1,7 +1,6 @@
 import { NodeRuntime, NodeServices } from "@effect/platform-node";
 import {
   CommandExecutor,
-  DEFAULT_COMMAND_MAX_OUTPUT_BYTES,
   DEFAULT_COMMAND_TIMEOUT_MS,
   ENV,
   envNonNegativeInt,
@@ -9,7 +8,7 @@ import {
   GitHub,
   type GitHubSettings,
 } from "@timmo001/effect-context";
-import { layer as ghLayer } from "@timmo001/effect-gh";
+import { Auth } from "@timmo001/effect-gh";
 import { Cause, Effect, Exit, Layer, Runtime, Stdio, Stream } from "effect";
 import {
   hasOption,
@@ -181,14 +180,12 @@ const gitHubSettings: GitHubSettings = {
 
 const CliLayers = Layer.mergeAll(
   CommandExecutor.layer,
-  GitHub.layer(gitHubSettings).pipe(
-    Layer.provide(
-      ghLayer({
-        timeout: DEFAULT_COMMAND_TIMEOUT_MS,
-        maxOutputBytes: DEFAULT_COMMAND_MAX_OUTPUT_BYTES,
-      }),
+  GitHub.layer(
+    gitHubSettings,
+    Auth.layerFromGhCli(
+      { timeout: DEFAULT_COMMAND_TIMEOUT_MS },
+      { timeout: DEFAULT_COMMAND_TIMEOUT_MS },
     ),
-    Layer.provide(NodeServices.layer),
   ),
 ).pipe(Layer.provideMerge(NodeServices.layer));
 

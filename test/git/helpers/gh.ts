@@ -1,11 +1,12 @@
+import { NodeServices } from "@effect/platform-node";
+import { layerHttpClient } from "@timmo001/effect-gh";
+import { Context, Effect, Layer, Predicate, Redacted, Scope } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import {
-  layer as ghLayer,
-  type GhOptions,
-  type GhOutput,
-} from "@timmo001/effect-gh";
-import { Deferred, Effect, Layer, Predicate, Sink, Stream } from "effect";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
-import { GitHub, type GitHubSettings } from "@timmo001/effect-context";
+  GitHub,
+  type GitHubService,
+  type GitHubSettings,
+} from "@timmo001/effect-context";
 
 export const testSettings: GitHubSettings = {
   retries: 2,
@@ -14,97 +15,107 @@ export const testSettings: GitHubSettings = {
   rateLimitMaxWaitSeconds: 60,
 };
 
-export const textStream = (text: string) =>
-  Stream.succeed(new TextEncoder().encode(text));
+/** A request as the fake HTTP client saw it. */
+export interface RecordedRequest {
+  readonly method: string;
+  /** The path and query without the leading slash, such as `rate_limit` or `graphql`. */
+  readonly path: string;
+  /** The parsed JSON body, or undefined when there is none. */
+  readonly body:
+    | {
+        readonly query?: string;
+        readonly variables?: Readonly<Record<string, string | number | null>>;
+      }
+    | undefined;
+}
 
-export const ghFixture = Effect.fn("test.ghFixture")(function* (
-  respond: (
-    args: readonly string[],
-  ) => Partial<ChildProcessSpawner.ChildProcessHandle>,
-  options?: GhOptions,
-) {
-  const spawned = yield* Deferred.make<void>();
-  const commands: ChildProcess.StandardCommand[] = [];
-  let releases = 0;
+/** One answer. A string `body` is sent as is and anything else as JSON. */
+export interface FakeResponse {
+  readonly status?: number;
+  readonly headers?: Readonly<Record<string, string>>;
+  readonly body?: unknown;
+}
 
-  const spawn: ChildProcessSpawner.ChildProcessSpawner["Service"]["spawn"] = (
-    command,
-  ) =>
-    Effect.acquireRelease(
-      Effect.sync(() => {
-        if (!Predicate.isTagged(command, "StandardCommand"))
-          throw new Error("Unexpected pipeline");
-        commands.push(command);
+export const isRateLimitRead = (request: RecordedRequest) =>
+  request.path === "rate_limit";
 
-        return ChildProcessSpawner.makeHandle({
-          pid: ChildProcessSpawner.ProcessId(1),
-          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-          isRunning: Effect.succeed(false),
-          kill: () => Effect.void,
-          stdin: Sink.drain,
-          stdout: Stream.empty,
-          stderr: Stream.empty,
-          all: Stream.empty,
-          getInputFd: () => Sink.drain,
-          getOutputFd: () => Stream.empty,
-          unref: Effect.succeed(Effect.void),
-          ...respond(command.args),
-        });
-      }).pipe(Effect.tap(() => Deferred.succeed(spawned, undefined))),
-      () =>
-        Effect.sync(() => {
-          releases++;
-        }),
-    );
+export const rateLimitBody = (remaining: number, reset = 9_999_999_999) => {
+  const resource = { limit: 5000, used: 5000 - remaining, remaining, reset };
+
+  return { resources: { core: resource, graphql: resource, search: resource } };
+};
+
+/** The GraphQL answer to a pull request search. */
+export const searchData = (nodes: readonly unknown[]): FakeResponse => ({
+  body: {
+    data: {
+      search: { nodes, pageInfo: { hasNextPage: false, endCursor: null } },
+    },
+  },
+});
+
+/** A GitHub error answer with `status` and `message`. */
+export const failure = (
+  status: number,
+  message: string,
+  headers: Readonly<Record<string, string>> = {},
+): FakeResponse => ({ status, headers, body: { message } });
+
+const recordRequest = (
+  request: Parameters<Parameters<typeof HttpClient.make>[0]>[0],
+  url: URL,
+): RecordedRequest => {
+  const body = request.body;
+
+  const text = Predicate.isTagged(body, "Uint8Array")
+    ? new TextDecoder().decode(body.body)
+    : undefined;
 
   return {
-    commands,
-    spawned,
-    releases: () => releases,
-    layer: GitHub.layer(testSettings).pipe(
-      Layer.provide(ghLayer(options)),
-      Layer.provide(
-        Layer.succeed(
-          ChildProcessSpawner.ChildProcessSpawner,
-          ChildProcessSpawner.make(spawn),
-        ),
-      ),
-    ),
+    method: request.method,
+    path: `${url.pathname.replace(/^\//, "")}${url.search}`,
+    body: text === undefined ? undefined : JSON.parse(text),
   };
-});
+};
 
-export const success = (stdout: string): GhOutput => ({
-  stdout,
-  stderr: "",
-  exitCode: 0,
-});
+/** The effect-gh layer over a fake HTTP client that answers with `respond`. */
+export function fakeApi(respond: (request: RecordedRequest) => FakeResponse) {
+  const client = HttpClient.make((request, url) =>
+    Effect.sync(() => {
+      const response = respond(recordRequest(request, url));
+      const body = response.body;
 
-export const failure = (
-  stderr: string,
-  overrides: Partial<GhOutput> = {},
-): GhOutput => ({
-  stdout: "",
-  stderr,
-  exitCode: 1,
-  ...overrides,
-});
+      return HttpClientResponse.fromWeb(
+        request,
+        new Response(
+          Predicate.isString(body) ? body : JSON.stringify(body ?? {}),
+          { status: response.status ?? 200, headers: { ...response.headers } },
+        ),
+      );
+    }),
+  );
 
-export async function makeGitHub(run: (args: readonly string[]) => GhOutput) {
+  return layerHttpClient({ token: Redacted.make("test-token") }).pipe(
+    Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+    Layer.provide(NodeServices.layer),
+  );
+}
+
+/** A {@link GitHub} service that reads through a fake HTTP client. */
+export async function makeGitHub(
+  respond: (request: RecordedRequest) => FakeResponse,
+): Promise<GitHubService> {
   return Effect.runPromise(
     Effect.gen(function* () {
-      const fixture = yield* ghFixture((args) => {
-        const output = run(args);
+      // Left open, since the service builds its API client on the first read.
+      const scope = yield* Scope.make();
 
-        return {
-          stdout: textStream(output.stdout),
-          stderr: textStream(output.stderr),
-          exitCode: Effect.succeed(
-            ChildProcessSpawner.ExitCode(output.exitCode),
-          ),
-        };
-      });
+      const services = yield* Layer.buildWithScope(
+        GitHub.layer(testSettings, fakeApi(respond)),
+        scope,
+      );
 
-      return yield* GitHub.pipe(Effect.provide(fixture.layer));
+      return Context.get(services, GitHub);
     }),
   );
 }

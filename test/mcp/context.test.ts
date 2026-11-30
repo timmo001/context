@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { NodeServices } from "@effect/platform-node";
-import { layer as ghLayer } from "@timmo001/effect-gh";
+import { Auth } from "@timmo001/effect-gh";
 import { Effect, Layer } from "effect";
 import { McpServer } from "effect/ai";
 import { CommandExecutor, GitHub } from "@timmo001/effect-context";
@@ -19,12 +19,15 @@ import { mcpTools } from "../../src/mcp/toolMetadata.js";
 const McpTestLayer = Layer.mergeAll(
   ToolRegistrar.layer.pipe(Layer.provideMerge(McpServer.McpServer.layer)),
   CommandExecutor.layer,
-  GitHub.layer({
-    retries: 2,
-    rateLimitTtlSeconds: 60,
-    rateLimitMinRemaining: 0,
-    rateLimitMaxWaitSeconds: 60,
-  }).pipe(Layer.provide(ghLayer()), Layer.provide(NodeServices.layer)),
+  GitHub.layer(
+    {
+      retries: 2,
+      rateLimitTtlSeconds: 60,
+      rateLimitMinRemaining: 0,
+      rateLimitMaxWaitSeconds: 60,
+    },
+    Auth.layerFromGhCli(),
+  ),
 ).pipe(Layer.provideMerge(NodeServices.layer));
 
 describe("MCP context contracts", () => {

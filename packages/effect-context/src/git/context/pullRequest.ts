@@ -1,11 +1,11 @@
 /**
  * @file Pull request collection for the branch-context producer.
  *
- * Fetches the pull request associated with the current branch via `gh pr view`
- * (one call covering summary, description, comments, reviews, review decision,
- * and labels) plus an optional `gh pr checks` call. Every failure (missing gh,
- * no PR for the branch, network error) resolves to `null` with a warning so the
- * branch-context snapshot never fails on the pull request lookup.
+ * Looks up the pull request for the current branch through the GitHub API (one
+ * call covering summary, description, comments, reviews, review decision, and
+ * labels) plus an optional checks call. Every failure (no gh sign-in, network
+ * error) resolves to `null` with a warning so the branch-context snapshot never
+ * fails on the pull request lookup.
  */
 import { PullRequest } from "@timmo001/effect-gh";
 import { Effect, Option, Schema } from "effect";
@@ -343,8 +343,8 @@ function parseLabels(
 }
 
 /**
- * Fields read from `gh pr view`. Labels and reviews are always requested so the
- * typed result keeps one shape; sections that are off ignore them.
+ * Fields read for the pull request. Labels and reviews are always requested so
+ * the typed result keeps one shape; sections that are off ignore them.
  */
 const prViewFields = [
   "number",
@@ -387,26 +387,39 @@ function renderChecks(checks: PullRequest.ChecksResult): string {
     .join("\n");
 }
 
+/** The repository and branch whose pull request {@link collectPullRequest} reads. */
+export interface PullRequestTarget {
+  /** `[HOST/]OWNER/REPO` of the default remote. */
+  readonly repository: string;
+  readonly branch: string;
+}
+
 /**
  * Collect the pull request for the current branch. Skips entirely (returns
  * `null`, no warning) when the pull request section is disabled. Resolves to
  * `null` with no warning when there is simply no PR for the branch, and to
- * `null` with a warning on an unexpected failure. A `cwd` runs `gh` there.
+ * `null` with a warning on an unexpected failure. Like `gh pr view`, an open
+ * pull request wins over a closed or merged one, and the newest wins after that.
  */
 export function collectPullRequest(
   options: BranchContextOptions,
-  cwd?: string,
+  target: PullRequestTarget,
 ): Effect.Effect<PullRequestResult, never, GitHub> {
   return Effect.gen(function* () {
     if (!options.pullRequest) return { data: null, warnings: [] };
 
     const github = yield* GitHub;
-    const ghOptions = cwd === undefined ? {} : { cwd };
 
     const viewResult = yield* github
       .read(
-        "gh pr view",
-        PullRequest.get({ fields: prViewFields }, ghOptions),
+        "pull request lookup",
+        PullRequest.query({
+          repository: target.repository,
+          head: target.branch,
+          state: "all",
+          limit: 10,
+          fields: prViewFields,
+        }),
         {
           checkRateLimit: false,
           retries: 0,
@@ -420,24 +433,25 @@ export function collectPullRequest(
       );
 
     if (!viewResult.ok) {
-      // A missing PR is the common, expected case and not worth a warning.
-      const stderr = viewResult.error.stderr.toLowerCase();
-
-      if (stderr.includes("no pull requests found")) {
-        return { data: null, warnings: [] };
-      }
-
       return {
         data: null,
         warnings: [
-          `Unable to read PR details: ${githubFailureDetail(viewResult.error.stderr, viewResult.error.command)}`,
+          `Unable to read PR details: ${githubFailureDetail(viewResult.error.message, viewResult.error.operation)}`,
         ],
       };
     }
 
-    const decoded = Schema.decodeUnknownOption(GitHubPullRequest)(
-      viewResult.value,
+    const forBranch = viewResult.value.filter(
+      (pull) => pull.headRefName === target.branch,
     );
+
+    const found =
+      forBranch.find((pull) => pull.state === "OPEN") ?? forBranch[0];
+
+    // A missing PR is the common, expected case and not worth a warning.
+    if (found === undefined) return { data: null, warnings: [] };
+
+    const decoded = Schema.decodeUnknownOption(GitHubPullRequest)(found);
 
     if (Option.isNone(decoded)) {
       return {
@@ -461,14 +475,14 @@ export function collectPullRequest(
 
     let checks: string | undefined;
 
-    const repository = repositoryFromUrl(viewResult.value.url);
+    const repository = repositoryFromUrl(record.url) ?? target.repository;
 
-    if (options.checks && repository) {
+    if (options.checks) {
       // Pending and failing checks are data in the typed result, not failures.
       const checksResult = yield* github
         .read(
-          "gh pr checks",
-          PullRequest.checks(summary.number, { ...ghOptions, repository }),
+          "pull request checks",
+          PullRequest.checks(summary.number, { repository }),
           { checkRateLimit: false, retries: 0 },
         )
         .pipe(
@@ -481,9 +495,9 @@ export function collectPullRequest(
       if (checksResult.ok) {
         checks = renderChecks(checksResult.value);
       } else {
-        checks = checksResult.error.stderr.trim();
-
-        if (!checks) warnings.push("Unable to read PR checks.");
+        warnings.push(
+          `Unable to read PR checks: ${githubFailureDetail(checksResult.error.message, checksResult.error.operation)}`,
+        );
       }
 
       if (checks && checks.length > PR_LIMITS.checks) {

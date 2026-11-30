@@ -1,334 +1,195 @@
 import { describe, expect, test } from "bun:test";
-import { Cli, PullRequest } from "@timmo001/effect-gh";
+import { Api, GitHub as GitHubApi } from "@timmo001/effect-gh";
+import { GhCommandError } from "@timmo001/effect-gh/cli";
 import {
-  Cause,
   Clock,
+  Context,
   Deferred,
   Duration,
   Effect,
-  Exit,
   Fiber,
-  PlatformError,
-  Stream,
+  Layer,
+  Schema,
+  Scope,
 } from "effect";
 import { TestClock } from "effect/testing";
-import {
-  DEFAULT_COMMAND_MAX_OUTPUT_BYTES,
-  DEFAULT_COMMAND_TIMEOUT_MS,
-  GitHub,
-} from "@timmo001/effect-context";
+import { GitHub } from "@timmo001/effect-context";
 import {
   failure,
-  ghFixture,
+  isRateLimitRead,
   makeGitHub,
-  success,
-  textStream,
+  rateLimitBody,
+  testSettings,
+  type RecordedRequest,
 } from "./helpers/gh.js";
 
-const isRateLimitRead = (args: readonly string[]) =>
-  args.includes("rate_limit");
-
-const rateLimitJson = (remaining: number, reset = 9_999_999_999) => {
-  const resource = { limit: 5000, used: 5000 - remaining, remaining, reset };
-
-  return `${JSON.stringify({ resources: { core: resource, graphql: resource, search: resource } })}\n`;
-};
-
 // A typed operation whose result is easy to assert on.
-const probe = Cli.version();
+const probe = Api.json(
+  { endpoint: "user", method: "GET" },
+  Schema.Struct({ login: Schema.String }),
+);
 
-const version = "gh version 2.81.0 (2026-10-01)\n";
+const user = { body: { login: "octocat" } };
 
 describe("GitHub", () => {
-  test("passes typed operation arguments and inherits SDK cwd and environment settings", async () => {
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const fixture = yield* ghFixture(
-          () => ({ stdout: textStream('{"number":7}') }),
-          {
-            cwd: "/example/repository",
-            env: { GH_HOST: "github.example", GH_TOKEN: "test-token" },
-          },
+  test("waits for the first read to sign in, and reports a failed sign-in on each read", async () => {
+    let attempts = 0;
+
+    const signIn = Layer.effect(
+      GitHubApi,
+      Effect.suspend(() => {
+        attempts += 1;
+
+        return Effect.fail(
+          new GhCommandError({
+            executable: "gh",
+            exitCode: 1,
+            stdout: "",
+            stdoutTruncated: false,
+            stderr: "You are not logged into any GitHub hosts.\n",
+            stderrTruncated: false,
+          }),
         );
-
-        const github = yield* GitHub.pipe(Effect.provide(fixture.layer));
-        expect(fixture.commands).toHaveLength(0);
-
-        expect(
-          yield* github.read(
-            "gh pr view",
-            PullRequest.get({
-              selector: "literal; argument",
-              fields: ["number"],
-            }),
-            { checkRateLimit: false },
-          ),
-        ).toEqual({ number: 7 });
-        expect(fixture.commands[0]).toMatchObject({
-          command: "gh",
-          args: ["pr", "view", "--json=number", "--", "literal; argument"],
-          options: {
-            cwd: "/example/repository",
-            extendEnv: true,
-            shell: false,
-            stdin: "ignore",
-            env: {
-              GH_HOST: "github.example",
-              GH_TOKEN: "test-token",
-              GH_PROMPT_DISABLED: "1",
-            },
-          },
-        });
-        expect(fixture.releases()).toBe(1);
       }),
     );
-  });
 
-  test("keeps command output on failures for retry classification", async () => {
-    const github = await makeGitHub(() =>
-      failure("HTTP 503", { stdout: "response" }),
+    const github = await Effect.runPromise(
+      Effect.gen(function* () {
+        const scope = yield* Scope.make();
+
+        const services = yield* Layer.buildWithScope(
+          GitHub.layer(testSettings, signIn),
+          scope,
+        );
+
+        return Context.get(services, GitHub);
+      }),
     );
+
+    expect(attempts).toBe(0);
 
     const error = await Effect.runPromise(
-      github
-        .read("gh --version", probe, { checkRateLimit: false, retries: 0 })
-        .pipe(Effect.flip),
-    );
-
-    expect(error.stderr).toBe("HTTP 503");
-    expect(error.stdout).toBe("response");
-    expect(error.retryable).toBe(true);
-  });
-
-  test("stops at the stdout limit and closes the child scope", async () => {
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const limit = DEFAULT_COMMAND_MAX_OUTPUT_BYTES;
-
-        const fixture = yield* ghFixture(
-          () => ({
-            stdout: textStream("x".repeat(limit + 1)),
-            exitCode: Effect.never,
-          }),
-          { maxOutputBytes: limit },
-        );
-
-        const github = yield* GitHub.pipe(Effect.provide(fixture.layer));
-
-        const error = yield* github
-          .read("gh --version", probe, { checkRateLimit: false, retries: 0 })
-          .pipe(Effect.flip);
-
-        expect(error.reason).toBe("output_limit");
-        expect(fixture.releases()).toBe(1);
-      }),
-    );
-  });
-
-  test("times out after the configured deadline", async () => {
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const awaitingExit = yield* Deferred.make<void>();
-
-        const fixture = yield* ghFixture(
-          () => ({
-            stdout: textStream("partial"),
-            exitCode: Deferred.succeed(awaitingExit, undefined).pipe(
-              Effect.andThen(Effect.never),
-            ),
-          }),
-          { timeout: DEFAULT_COMMAND_TIMEOUT_MS },
-        );
-
-        const github = yield* GitHub.pipe(Effect.provide(fixture.layer));
-
-        const fiber = yield* github
-          .read("gh --version", probe, { checkRateLimit: false, retries: 0 })
-          .pipe(Effect.flip, Effect.forkChild);
-
-        yield* Deferred.await(awaitingExit);
-        yield* TestClock.adjust(DEFAULT_COMMAND_TIMEOUT_MS);
-        expect(yield* Fiber.join(fiber)).toMatchObject({
-          reason: "timeout",
-          exitCode: -1,
-        });
-        expect(fixture.releases()).toBe(1);
-      }).pipe(Effect.provide(TestClock.layer())),
-    );
-  });
-
-  test("preserves interruption without retrying and closes the child scope", async () => {
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const fixture = yield* ghFixture(() => ({
-          stdout: Stream.never,
-          exitCode: Effect.never,
-        }));
-
-        const github = yield* GitHub.pipe(Effect.provide(fixture.layer));
-
-        const fiber = yield* github
-          .read("gh --version", probe, { checkRateLimit: false })
-          .pipe(Effect.forkChild);
-
-        yield* Deferred.await(fixture.spawned);
-        yield* Fiber.interrupt(fiber);
-        const exit = yield* Fiber.await(fiber);
-        expect(
-          Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause),
-        ).toBe(true);
-        expect(fixture.commands).toHaveLength(1);
-        expect(fixture.releases()).toBe(1);
-      }),
-    );
-  });
-
-  test("maps platform pipe failures to domain errors", async () => {
-    await Effect.runPromise(
-      Effect.gen(function* () {
-        const fixture = yield* ghFixture(() => ({
-          stdout: Stream.fail(
-            PlatformError.systemError({
-              // oxlint-disable-next-line anti-slop-effect/no-manual-tagged-construction -- The platform factory requires a reason tag.
-              _tag: "Unknown",
-              module: "ChildProcess",
-              method: "stdout",
-              description: "pipe failed",
-            }),
-          ),
-        }));
-
-        const github = yield* GitHub.pipe(Effect.provide(fixture.layer));
-
-        const error = yield* github
-          .read("gh --version", probe, { checkRateLimit: false, retries: 0 })
-          .pipe(Effect.flip);
-
-        expect(error).toMatchObject({
-          reason: "spawn",
-          exitCode: -1,
-          retryable: false,
-        });
-        expect(error.stderr).toContain("pipe failed");
-        expect(fixture.releases()).toBe(1);
-      }),
-    );
-  });
-
-  test("checks and caches the REST API rate limit", async () => {
-    const commands: string[][] = [];
-
-    const github = await makeGitHub((args) => {
-      commands.push([...args]);
-
-      return success(isRateLimitRead(args) ? rateLimitJson(100) : version);
-    });
-
-    expect(await Effect.runPromise(github.read("first", probe))).toBe("2.81.0");
-    expect(await Effect.runPromise(github.read("second", probe))).toBe(
-      "2.81.0",
-    );
-    expect(commands).toEqual([
-      ["api", "--method", "GET", "--", "rate_limit"],
-      ["--version"],
-      ["--version"],
-    ]);
-  });
-
-  test("continues when the rate-limit check fails", async () => {
-    const commands: string[][] = [];
-
-    const github = await makeGitHub((args) => {
-      commands.push([...args]);
-
-      return isRateLimitRead(args)
-        ? failure("gh is unavailable")
-        : success(version);
-    });
-
-    expect(
-      await Effect.runPromise(github.read("probe", probe, { retries: 0 })),
-    ).toBe("2.81.0");
-    expect(commands).toHaveLength(2);
-  });
-
-  test("rejects an exhausted rate limit before running the operation", async () => {
-    const commands: string[][] = [];
-
-    const github = await makeGitHub((args) => {
-      commands.push([...args]);
-
-      return success(rateLimitJson(0));
-    });
-
-    const error = await Effect.runPromise(
-      github.read("gh --version", probe).pipe(Effect.flip),
+      github.read("probe", probe).pipe(Effect.flip),
     );
 
     expect(error).toHaveProperty("_tag", "GitHubError");
     expect(error).toMatchObject({
-      command: "gh --version",
-      exitCode: 1,
-      reason: "exit",
-      stdout: "",
+      operation: "probe",
+      reason: "sign_in",
+      retryable: false,
+      rateLimited: false,
+    });
+    expect(error.message).toContain(
+      "You are not logged into any GitHub hosts.",
+    );
+    expect(attempts).toBe(1);
+  });
+
+  test("checks and caches the REST API rate limit", async () => {
+    const paths: string[] = [];
+
+    const github = await makeGitHub((request) => {
+      paths.push(request.path);
+
+      return isRateLimitRead(request) ? { body: rateLimitBody(100) } : user;
+    });
+
+    expect(await Effect.runPromise(github.read("first", probe))).toEqual({
+      login: "octocat",
+    });
+    expect(await Effect.runPromise(github.read("second", probe))).toEqual({
+      login: "octocat",
+    });
+    expect(paths).toEqual(["rate_limit", "user", "user"]);
+  });
+
+  test("continues when the rate-limit check fails", async () => {
+    const paths: string[] = [];
+
+    const github = await makeGitHub((request) => {
+      paths.push(request.path);
+
+      return isRateLimitRead(request) ? failure(502, "Bad Gateway") : user;
+    });
+
+    expect(
+      await Effect.runPromise(github.read("probe", probe, { retries: 0 })),
+    ).toEqual({ login: "octocat" });
+    expect(paths).toEqual(["rate_limit", "user"]);
+  });
+
+  test("rejects an exhausted rate limit before running the operation", async () => {
+    const paths: string[] = [];
+
+    const github = await makeGitHub((request) => {
+      paths.push(request.path);
+
+      return { body: rateLimitBody(0) };
+    });
+
+    const error = await Effect.runPromise(
+      github.read("probe", probe).pipe(Effect.flip),
+    );
+
+    expect(error).toHaveProperty("_tag", "GitHubError");
+    expect(error).toMatchObject({
+      operation: "probe",
+      reason: "rate_limit",
+      status: null,
       retryable: false,
       rateLimited: true,
     });
-    expect(error.stderr).toContain(
+    expect(error.message).toContain(
       "GitHub REST API rate limit exhausted; resets at",
     );
-    expect(commands).toHaveLength(1);
+    expect(paths).toEqual(["rate_limit"]);
   });
 
   test("can bypass rate-limit checks", async () => {
-    const commands: string[][] = [];
+    const paths: string[] = [];
 
-    const github = await makeGitHub((args) => {
-      commands.push([...args]);
+    const github = await makeGitHub((request) => {
+      paths.push(request.path);
 
-      return success(version);
+      return user;
     });
 
     await Effect.runPromise(
       github.read("probe", probe, { checkRateLimit: false }),
     );
 
-    expect(commands).toEqual([["--version"]]);
+    expect(paths).toEqual(["user"]);
   });
 
-  test("classifies rate-limit and transient command failures", async () => {
+  test("classifies rate-limited and transient failures", async () => {
     const github = await makeGitHub(() =>
-      failure("HTTP 503: secondary rate limit", {
-        stdout: "response body",
-        exitCode: 7,
-      }),
+      failure(403, "You have exceeded a secondary rate limit"),
     );
 
     const error = await Effect.runPromise(
       github
-        .read("gh --version", probe, { checkRateLimit: false, retries: 0 })
+        .read("probe", probe, { checkRateLimit: false, retries: 0 })
         .pipe(Effect.flip),
     );
 
     expect(error).toHaveProperty("_tag", "GitHubError");
     expect(error).toMatchObject({
-      command: "gh --version",
-      exitCode: 7,
-      reason: "exit",
-      stdout: "response body",
-      stderr: "HTTP 503: secondary rate limit",
+      operation: "probe",
+      reason: "http",
+      status: 403,
       retryable: true,
       rateLimited: true,
     });
+    expect(error.message).toContain("secondary rate limit");
   });
 
-  test("does not retry permanent command failures", async () => {
+  test("does not retry permanent failures", async () => {
     let attempts = 0;
 
     const github = await makeGitHub(() => {
       attempts += 1;
 
-      return failure("authentication failed");
+      return failure(401, "Bad credentials");
     });
 
     const error = await Effect.runPromise(
@@ -339,21 +200,20 @@ describe("GitHub", () => {
 
     expect(attempts).toBe(1);
     expect(error).toMatchObject({
+      status: 401,
       retryable: false,
       rateLimited: false,
-      stderr: "authentication failed",
     });
+    expect(error.message).toContain("Bad credentials");
   });
 
-  test("retries transient command failures", async () => {
+  test("retries transient failures", async () => {
     let attempts = 0;
 
     const github = await makeGitHub(() => {
       attempts += 1;
 
-      return attempts === 1
-        ? failure("HTTP 503 temporarily unavailable")
-        : success(version);
+      return attempts === 1 ? failure(503, "Service Unavailable") : user;
     });
 
     const result = await Effect.runPromise(
@@ -388,26 +248,24 @@ describe("GitHub", () => {
       }).pipe(Effect.provide(TestClock.layer())),
     );
 
-    expect(result).toBe("2.81.0");
+    expect(result).toEqual({ login: "octocat" });
     expect(attempts).toBe(2);
   });
 
-  test("invalidates the cached snapshot after a rate-limited command", async () => {
+  test("invalidates the cached snapshot after a rate-limited read", async () => {
     let rateLimitChecks = 0;
-    let commands = 0;
+    let reads = 0;
 
-    const github = await makeGitHub((args) => {
-      if (isRateLimitRead(args)) {
+    const github = await makeGitHub((request: RecordedRequest) => {
+      if (isRateLimitRead(request)) {
         rateLimitChecks += 1;
 
-        return success(rateLimitJson(100));
+        return { body: rateLimitBody(100) };
       }
 
-      commands += 1;
+      reads += 1;
 
-      return commands === 1
-        ? failure("API rate limit exceeded")
-        : success(version);
+      return reads === 1 ? failure(403, "API rate limit exceeded") : user;
     });
 
     await Effect.runPromise(
@@ -415,26 +273,26 @@ describe("GitHub", () => {
     );
     expect(
       await Effect.runPromise(github.read("probe", probe, { retries: 0 })),
-    ).toBe("2.81.0");
+    ).toEqual({ login: "octocat" });
 
     expect(rateLimitChecks).toBe(2);
-    expect(commands).toBe(2);
+    expect(reads).toBe(2);
   });
 
   test("re-checks the rate limit before a retry and stops when it is exhausted", async () => {
     let rateLimitChecks = 0;
-    let commands = 0;
+    let reads = 0;
 
-    const github = await makeGitHub((args) => {
-      if (isRateLimitRead(args)) {
+    const github = await makeGitHub((request) => {
+      if (isRateLimitRead(request)) {
         rateLimitChecks += 1;
 
-        return success(rateLimitJson(rateLimitChecks === 1 ? 100 : 0));
+        return { body: rateLimitBody(rateLimitChecks === 1 ? 100 : 0) };
       }
 
-      commands += 1;
+      reads += 1;
 
-      return failure("API rate limit exceeded");
+      return failure(403, "API rate limit exceeded");
     });
 
     const error = await Effect.runPromise(
@@ -450,27 +308,28 @@ describe("GitHub", () => {
       }).pipe(Effect.provide(TestClock.layer())),
     );
 
-    expect(commands).toBe(1);
+    expect(reads).toBe(1);
     expect(rateLimitChecks).toBe(2);
-    expect(error).toMatchObject({ rateLimited: true, retryable: false });
-    expect(error.stderr).toContain("rate limit exhausted");
+    expect(error).toMatchObject({
+      reason: "rate_limit",
+      rateLimited: true,
+      retryable: false,
+    });
+    expect(error.message).toContain("rate limit exhausted");
   });
 
   test("reports an undecodable response as a non-retryable GitHub error", async () => {
-    const github = await makeGitHub(() => success("not json"));
+    const github = await makeGitHub(() => ({ body: { unexpected: true } }));
 
     const error = await Effect.runPromise(
-      github
-        .read("gh pr view", PullRequest.get({ fields: ["number"] }), {
-          checkRateLimit: false,
-        })
-        .pipe(Effect.flip),
+      github.read("probe", probe, { checkRateLimit: false }).pipe(Effect.flip),
     );
 
     expect(error).toHaveProperty("_tag", "GitHubError");
     expect(error).toMatchObject({
-      command: "gh pr view",
-      reason: "exit",
+      operation: "probe",
+      reason: "decode",
+      status: null,
       retryable: false,
       rateLimited: false,
     });
