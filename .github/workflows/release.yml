@@ -96,7 +96,8 @@ jobs:
     with:
       package-path: packages/effect-context
       check-command: >-
-        cd ../.. && bun run lint &&
+        cd ../.. && bun install --cwd docs --frozen-lockfile &&
+        bun run lint &&
         bun ./node_modules/typescript/bin/tsc --noEmit &&
         bun run format:check && bun test
 
@@ -110,7 +111,8 @@ jobs:
     with:
       package-path: packages/effect-context
       check-command: >-
-        (cd ../.. && bun run lint &&
+        (cd ../.. && bun install --cwd docs --frozen-lockfile &&
+        bun run lint &&
         bun ./node_modules/typescript/bin/tsc --noEmit &&
         bun run format:check && bun test) && bun run build
 
