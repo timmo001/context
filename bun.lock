@@ -23,7 +23,7 @@
     },
     "packages/effect-context": {
       "name": "@timmo001/effect-context",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "dependencies": {
         "@timmo001/effect-gh": "1.0.1",
       },
