@@ -1,7 +1,7 @@
 min_version = "2025.1.0"
 
 [tools]
-node = "26.13.1"
+node = "26.14.0"
 bun = "1.4.5"
 # The linters the shared hk pre-push hook runs, matching CI.
 uv = "0.13.10"
