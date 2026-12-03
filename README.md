@@ -8,10 +8,11 @@ prefer tools and resources.
 
 Full setup, CLI reference, MCP usage, and integration docs are published at <https://context.timmo.dev>.
 
-Agents can use [`context-cli`](.agents/skills/context-cli/SKILL.md) for shell commands or [`context-mcp`](.agents/skills/context-mcp/SKILL.md) for MCP tools. Install them with:
+Agents can use [`context-cli`](skills/context-cli/SKILL.md) for shell commands or [`context-mcp`](skills/context-mcp/SKILL.md) for MCP tools. Install them from the repository or the docs site:
 
 ```sh
 npx skills add timmo001/context
+npx skills add https://context.timmo.dev
 ```
 
 Stable releases use a semver version shared by the CLI and

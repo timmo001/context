@@ -1,0 +1,15 @@
+{
+  "$schema": "https://skills.sh/schemas/skills.sh.schema.json",
+  "groupings": [
+    {
+      "title": "Use",
+      "description": "Take repository, branch, pull request and tech stack snapshots through the context CLI or its MCP server.",
+      "skills": ["context-cli", "context-mcp"]
+    },
+    {
+      "title": "Contribute",
+      "description": "Version and release context itself.",
+      "skills": ["context-release"]
+    }
+  ]
+}

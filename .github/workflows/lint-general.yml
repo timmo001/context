@@ -12,6 +12,8 @@ on:
 jobs:
   skills:
     uses: timmo001/workflows/.github/workflows/lint-agent-skills.yml@959c3945ed9a26f2728c77683a8d42b1d51b5347 # 20261201.0
+    with:
+      skill-roots: ".agents/skills skills"
 
   actionlint:
     uses: timmo001/workflows/.github/workflows/lint-actionlint.yml@959c3945ed9a26f2728c77683a8d42b1d51b5347 # 20261201.0
