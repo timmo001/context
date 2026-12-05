@@ -8,8 +8,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@opencode/plugin": "2.4.4",
-    "@opencode/schema": "2.4.4",
+    "@opencode/plugin": "2.4.5",
+    "@opencode/schema": "2.4.5",
     "effect": "4.1.0"
   }
 }
