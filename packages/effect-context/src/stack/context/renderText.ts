@@ -384,7 +384,7 @@ export function renderStackContextText(
 
   lines.push(
     styler.markdown(
-      "Use --json for the stack-context plugin payload. `context stack --help` lists all flags.",
+      "Use --json for the structured stack-context payload. `context stack --help` lists all flags.",
     ),
   );
 

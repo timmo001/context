@@ -80,7 +80,7 @@ const helpOption = {
 
 const jsonOption = {
   name: "--json",
-  description: "Emit the structured plugin payload instead of text",
+  description: "Emit the structured payload instead of text",
 } satisfies CliOptionSpec;
 
 /** Top-level context command descriptors. */

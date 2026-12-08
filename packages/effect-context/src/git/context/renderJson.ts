@@ -2,9 +2,9 @@
  * @file JSON renderer for `context git --json`.
  *
  * Serialises a {@link BranchContextData} snapshot into the structured payload
- * the OpenCode branch-context plugin consumes. Section text blocks are
- * pre-truncated here (via {@link CHAR_LIMITS}) so prompt-size bounding lives in
- * one place and the plugin stays a thin XML renderer.
+ * that `context git --json`, the `git_context` MCP tool and the `git` Code Mode
+ * tool return. Section text blocks are pre-truncated here (via
+ * {@link CHAR_LIMITS}) so prompt-size bounding lives in one place.
  */
 import { CHAR_LIMITS, METADATA_LIMITS } from "./model.js";
 import { escapeTextControls } from "../../lib/text.js";
@@ -294,9 +294,9 @@ function limitedWarnings(
 }
 
 /**
- * Render the branch-context snapshot as the JSON payload consumed by the
- * plugin. Only enabled sections are present; `pullRequest` is `null` when none
- * applies, and `inRepo: false` signals the plugin to emit its error block. The
+ * Render the branch-context snapshot as the JSON payload `--json` prints. Only
+ * enabled sections are present; `pullRequest` is `null` when none applies, and
+ * `inRepo: false` means the directory isn't in a Git repository. The
  * recent-commit list is serialised as `commits` when branch scope was not
  * collected, including when the default branch is unresolved.
  */

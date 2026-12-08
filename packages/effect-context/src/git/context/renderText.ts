@@ -431,7 +431,7 @@ function formatHint(data: BranchContextData): string | null {
     }
   }
 
-  notes.push("Use --json for the branch-context plugin payload.");
+  notes.push("Use --json for the structured branch-context payload.");
   notes.push("`context git --help` lists all flags.");
 
   return notes.join("\n");

@@ -4,8 +4,8 @@
  * `buildBranchContext` collects a single {@link BranchContextData} snapshot from
  * git and `gh`, honouring {@link BranchContextOptions} to decide which sections
  * to gather. Both the text renderer (`context git`) and the JSON renderer
- * (the OpenCode branch-context plugin) format that one snapshot, so the two
- * consumers can never drift.
+ * (`context git --json`, MCP and Code Mode) format that one snapshot, so the
+ * two can never drift.
  */
 import { Clock, Effect, Schema } from "effect";
 import {

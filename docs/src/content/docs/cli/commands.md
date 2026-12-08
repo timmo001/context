@@ -33,7 +33,7 @@ Designed as a single command for agents to get full working-tree and branch cont
 
 | Option                 | Description                                              |
 | ---------------------- | -------------------------------------------------------- |
-| `--json`               | Emit the structured plugin payload instead of text       |
+| `--json`               | Emit the structured payload instead of text              |
 | `--comments`           | Include pull request conversation comments               |
 | `--reviews`            | Include individual pull request reviews                  |
 | `--labels`             | Include pull request labels                              |
@@ -82,10 +82,10 @@ Designed as a single command for agents to learn a project's stack, and as the s
 
 **Options**
 
-| Option    | Description                                        |
-| --------- | -------------------------------------------------- |
-| `--json`  | Emit the structured plugin payload instead of text |
-| `--plain` | Disable ANSI styling in text output                |
+| Option    | Description                                 |
+| --------- | ------------------------------------------- |
+| `--json`  | Emit the structured payload instead of text |
+| `--plain` | Disable ANSI styling in text output         |
 
 **Arguments**
 

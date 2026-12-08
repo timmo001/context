@@ -6,9 +6,9 @@
  * snapshot: detected languages (with their general locations), package
  * ecosystems (from manifests), tooling (from lockfiles, configs, and declared
  * dependencies), and frameworks (from declared dependencies). The text renderer
- * (`context stack`) and the JSON renderer (consumed by the OpenCode
- * stack-context plugin) both format that one snapshot, so the two consumers can
- * never drift.
+ * (`context stack`) and the JSON renderer (`context stack --json`, the
+ * `stack_context` MCP tool and the `stack` Code Mode tool) both format that one
+ * snapshot, so the two can never drift.
  */
 
 /** Confidence in a detected signal. */
@@ -149,7 +149,7 @@ export interface StackContextData {
 }
 
 /**
- * List-length caps applied by the JSON renderer to keep the plugin payload
+ * List-length caps applied by the JSON renderer to keep the payload
  * prompt-sized. The lists are naturally small; these bound pathological repos.
  */
 export const STACK_LIMITS = {

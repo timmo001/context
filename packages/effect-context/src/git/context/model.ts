@@ -3,9 +3,9 @@
  *
  * `buildBranchContext` (see `build.ts`) collects a {@link BranchContextData}
  * snapshot from git and `gh`; the text renderer (`context git`) and the
- * JSON renderer (consumed by the OpenCode branch-context plugin) both format
- * that single structured snapshot. {@link BranchContextOptions} gate which
- * sections are collected and shown.
+ * JSON renderer (`context git --json`, the `git_context` MCP tool and the
+ * `git` Code Mode tool) both format that single structured snapshot.
+ * {@link BranchContextOptions} gate which sections are collected and shown.
  */
 
 /**

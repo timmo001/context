@@ -128,7 +128,7 @@ describe("renderBranchContextText", () => {
       "Add --comments, --reviews, --labels, or --checks for more PR detail.",
     );
     expect(output).toContain(
-      "Use --json for the branch-context plugin payload.",
+      "Use --json for the structured branch-context payload.",
     );
 
     const withDiffs = renderBranchContextText({ ...data, diffs: {} });
