@@ -4,7 +4,7 @@
   "extends": ["github>timmo001/renovate-config"],
   "packageRules": [
     {
-      "description": "Keep TypeScript on the stable version supported by @effect/tsgo 0.45.0; review this guard when upgrading the patcher.",
+      "description": "Keep TypeScript on the stable version @effect/tsgo patches; review this guard when upgrading the patcher.",
       "matchDepNames": ["typescript"],
       "matchFileNames": ["package.json"],
       "allowedVersions": "7.0.2"
