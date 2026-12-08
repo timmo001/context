@@ -1,6 +1,6 @@
 # @timmo001/effect-context
 
-Git branch and tech-stack context as an [Effect](https://effect.website) library, from [context](https://github.com/timmo001/context). It returns the same bounded JSON as `context git --json` and `context stack --json`, without running the CLI. Early development: the API will change before 1.0.
+Git branch and tech-stack context as an [Effect](https://effect.website) library, from [context](https://github.com/timmo001/context). It returns the same bounded JSON as `context git --json` and `context stack --json`, without running the CLI.
 
 ## Install
 
