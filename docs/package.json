@@ -19,7 +19,7 @@
     "gen": "bun run --parallel gen:cli gen:mcp"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "14.4.10",
+    "@astrojs/cloudflare": "14.4.11",
     "@timmo001/docs-kit": "0.64.0",
     "blume": "2.3.0",
     "sharp": "0.35.6"
@@ -30,7 +30,7 @@
     "@effect/platform-bun": "4.2.1",
     "@effect/platform-node": "4.2.1",
     "alchemy": "2.0.0-beta.88",
-    "astro": "7.4.14",
+    "astro": "7.5.0",
     "wrangler": "4.172.1"
   },
   "overrides": {
