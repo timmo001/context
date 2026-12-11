@@ -21,7 +21,7 @@
   "dependencies": {
     "@astrojs/cloudflare": "14.4.10",
     "@timmo001/docs-kit": "0.64.0",
-    "blume": "2.2.7",
+    "blume": "2.3.0",
     "sharp": "0.35.6"
   },
   "devDependencies": {
