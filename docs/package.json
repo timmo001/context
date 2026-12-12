@@ -19,7 +19,7 @@
     "gen": "bun run --parallel gen:cli gen:mcp"
   },
   "dependencies": {
-    "@astrojs/cloudflare": "14.4.11",
+    "@astrojs/cloudflare": "15.0.0",
     "@timmo001/docs-kit": "0.65.1",
     "blume": "2.3.0",
     "sharp": "0.35.6"
