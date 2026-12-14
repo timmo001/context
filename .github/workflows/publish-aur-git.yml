@@ -28,7 +28,7 @@ concurrency:
 jobs:
   publish:
     name: Publish AUR (context-git)
-    uses: timmo001/workflows/.github/workflows/publish-aur.yml@a510c560e40be4a2d03cccb602aabaf15dbd3fef # 20261211.2
+    uses: timmo001/workflows/.github/workflows/publish-aur.yml@deb696ee7ba2edec222c4451b030865364c02376 # 20261213.0
     with:
       package-name: context-git
       prepare-command: .scripts/linux/prepare-aur.sh "$AUR_PACKAGE_DIR"
