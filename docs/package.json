@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@astrojs/cloudflare": "14.4.11",
-    "@timmo001/docs-kit": "0.68.0",
+    "@timmo001/docs-kit": "0.69.0",
     "blume": "2.3.0",
     "sharp": "0.35.6"
   },
