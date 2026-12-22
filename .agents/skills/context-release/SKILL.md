@@ -21,7 +21,19 @@ Run `bun install` to refresh `bun.lock`, then run the checks from `AGENTS.md` be
 
 Keep `epoch=1` in `PKGBUILD.bin`. Releases used `YYYYMMDD.N` tags before 1.0.0, and without the epoch pacman sees semver as a downgrade.
 
-Releasing is a public publish you can't undo. Commit, push and create the release only when the user asks, and use their chosen version. Create the release with `gh release create <version> --generate-notes`; a failed run can be retried with the workflow's `release-version` dispatch input.
+Releasing is a public publish you can't undo. Commit, push and create the release only when the user asks, and use their chosen version.
+
+## Release notes
+
+Write the notes with the `groundwork-release-notes` skill, from `git log <previous version>..<release commit>`, and save the draft to `notes.md` before running `gh release create`. For context:
+
+- Anything that breaks scripts or agents, such as a renamed command, flag, `--json` field, `CONTEXT_*` environment variable, MCP tool or input, or library export, goes under `### Breaking` with how to update them.
+- In `### Other changes`, group only what the sections above don't already explain by part: `**CLI**:`, `**MCP server**:`, `**OpenCode plugin**:`, `**Library**:` (`@timmo001/effect-context`) and `**Docs**:`. Leave out a part with nothing left to say.
+- Link new features to their page on [context.timmo.dev](https://context.timmo.dev).
+
+## Publish
+
+Create the release with `gh release create <version> --notes-file notes.md`; a failed run can be retried with the workflow's `release-version` dispatch input.
 
 ## Registries
 
