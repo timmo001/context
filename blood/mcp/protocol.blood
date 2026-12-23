@@ -2,8 +2,6 @@
 /// `McpServer`, which the original runs.
 namespace context.mcp
 
-/// The only place the Blood version states the package's version.
-priv const VERSION: str = "1.2.2"
 priv const LATEST_PROTOCOL: str = "2025-11-25"
 
 priv const PARSE_ERROR: i64 = -32700
@@ -246,7 +244,7 @@ priv fn initialize(id: str, params: Vec<context.lib.Member>, mut protocol: str) 
         protocol = if supported(asked) { asked } else { LATEST_PROTOCOL }
     }
     let completions = if protocol == "2024-11-05" { "" } else { ",\"completions\":{}" }
-    done(id, "{\"protocolVersion\":\"$protocol\",\"capabilities\":{\"logging\":{},\"resources\":{\"subscribe\":true,\"listChanged\":true},\"tools\":{\"listChanged\":true}$completions},\"serverInfo\":{\"name\":\"context\",\"version\":\"$VERSION\"}}")
+    done(id, "{\"protocolVersion\":\"$protocol\",\"capabilities\":{\"logging\":{},\"resources\":{\"subscribe\":true,\"listChanged\":true},\"tools\":{\"listChanged\":true}$completions},\"serverInfo\":{\"name\":\"context\",\"version\":\"${context.VERSION}\"}}")
 }
 
 priv fn tool_list(protocol: str) -> str {

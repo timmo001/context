@@ -1,0 +1,4 @@
+namespace context
+
+/// The release's version. `package.json` carries it too while the TypeScript version ships.
+pub const VERSION: str = "1.2.2"
