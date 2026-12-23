@@ -183,7 +183,7 @@ priv fn offset_at(s: [u8], at: u64) -> Option<Offset> {
     } else {
         (value / 100, value % 100, at + 1 + digits)
     }
-    if hours > 24 || minutes > 59 { return .None }
+    if minutes > 59 { return .None }
     .Some(Offset { ms: sign * (hours * 3_600_000 + minutes * 60_000), end })
 }
 
@@ -282,6 +282,7 @@ priv fn parse_iso(s: [u8]) -> Option<i64> needs { std.sys.Clock } {
     let .Some(offset) = offset_at(s, at) else { return .None }
     // `+HH` alone and a one-digit hour aren't ISO offsets.
     if offset.end != s.len() || offset.end - at < 5 { return .None }
+    if offset.ms >= DAY_MS || offset.ms <= -DAY_MS { return .None }
     .Some(local - offset.ms)
 }
 

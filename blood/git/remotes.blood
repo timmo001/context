@@ -55,12 +55,13 @@ priv fn cut(url: str, from: u64, to: u64) -> str {
     out
 }
 
-/// An HTTP URL as `new URL` writes it, without its user name and password.
-priv fn parsed_without_userinfo(url: str) -> Option<str> {
+/// An HTTP URL as `new URL` writes it, without its user name and password. One that isn't
+/// written `http://` and holds neither is left as it was.
+priv fn parsed_without_userinfo(url: str, literal: bool) -> Option<str> {
     try {
         let parsed = std.url.parse(url)?
         let href: str = parsed.text.clone()
-        if parsed.userinfo.is_empty() { return .Some(href) }
+        if parsed.userinfo.is_empty() { return .Some(if literal { href } else { url.clone() }) }
         let start = parsed.scheme.len() + 3
         .Some(cut(href, start, start + parsed.userinfo.len() + 1))
     } catch {
@@ -76,8 +77,9 @@ pub fn sanitise_remote_url(url: str) -> str {
     let head = context.lib.lower(url[0..url.floor_char_boundary(if n < 8 { n } else { 8 })].clone())
     let web = head.starts_with("http:") || head.starts_with("https:")
 
-    if web && (head.starts_with("http://") || head.starts_with("https://") || url.contains("@")) {
-        if parsed_without_userinfo(url) is .Some(clean) { return clean }
+    let literal = head.starts_with("http://") || head.starts_with("https://")
+    if web && (literal || url.contains("@")) {
+        if parsed_without_userinfo(url, literal) is .Some(clean) { return clean }
         // Unparseable: drop everything up to the last `@`, which may follow a `/` in a password.
         let at = last_at(s, 0, n)
         if at == n { return url.clone() }
@@ -137,6 +139,8 @@ priv fn scp_from(url: str, from: u64) -> Option<Location> {
     }
     if colon == from || colon + 1 >= n || s[colon] != ':' || s[colon + 1] == '/' { return .None }
     if context.lib.has_terminator(s, colon + 1) { return .None }
+    // `user:password@host` reads as this form too, and would ask GitHub for the password.
+    if url[colon + 1..n].contains("@") { return .None }
     .Some(Location { host: url[from..colon].clone(), path: url[colon + 1..n].clone() })
 }
 

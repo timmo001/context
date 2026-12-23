@@ -26,6 +26,7 @@ test "remote details lose their credentials, parsed or not" {
         ("ssh://git@github.com:22/o/r", "ssh://git@github.com:22/o/r"),
         ("git@github.com:o/r.git", "git@github.com:o/r.git"),
         ("/srv/repos/r@v1", "/srv/repos/r@v1"),
+        ("https:~\\a@b", "https:~\\a@b"),
     ]
     for case in cases {
         let (given, expected) = case
@@ -41,6 +42,7 @@ test "a remote URL names its repository" {
         ("https://ghe.example.com:8443/owner/repo", "ghe.example.com/owner/repo"),
         ("host:owner/repo/extra", "host/owner/repo"),
         ("/srv/repos/r.git", ""),
+        ("user:s3cret@github.com/owner/repo", ""),
         ("https://github.com/owner", ""),
     ]
     for case in cases {

@@ -43,6 +43,8 @@ coloured text through `script`, and prints the first differing bytes.
   printed without it. The TypeScript version prints some of these unchanged.
 - A failed GitHub lookup says why in `gh`'s words, and a reply of an unexpected
   shape doesn't name the field.
+- A GitHub lookup gives up after `CONTEXT_COMMAND_TIMEOUT_MS` (30 seconds); the
+  TypeScript version's GitHub requests have no timeout.
 - The four `CONTEXT_GITHUB_*` variables are not read. They have no effect on
   `context git` in the TypeScript version either: it reads pull requests without
   retries or a rate-limit check.
