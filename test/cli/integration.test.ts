@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { basename } from "node:path";
 
 const root = new URL("../..", import.meta.url).pathname;
 
@@ -54,7 +55,7 @@ test("runs the primary read-only commands end to end", async () => {
 
   expect(stack.exitCode).toBe(0);
   expect(stack.stderr).toBe("");
-  expect(JSON.parse(stack.stdout)).toMatchObject({ name: "context" });
+  expect(JSON.parse(stack.stdout)).toMatchObject({ name: basename(root) });
 
   expect(completions.exitCode).toBe(0);
   expect(completions.stderr).toBe("");
