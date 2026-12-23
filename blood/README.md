@@ -49,7 +49,14 @@ coloured text through `script`, and prints the first differing bytes.
   `context git` in the TypeScript version either: it reads pull requests without
   retries or a rate-limit check.
 - `--since` takes ISO and RFC 2822 dates. Some other strings that JavaScript's
-  `Date.parse` guesses at, such as month names, are refused.
+  `Date.parse` guesses at, such as `March 5 2026`, are refused.
+- `user:password@host/path`, with the scheme left off, is not looked up on
+  GitHub. The TypeScript version puts the password in its search.
+- A host written with lookalike characters, such as fullwidth letters, is
+  printed as punycode; the TypeScript version maps them to ASCII.
+- A `git` command that runs out of time or output is killed outright. The
+  TypeScript version asks it to stop first (`SIGTERM`), so it can remove its
+  lock files.
 
 `context stack`:
 
