@@ -4,18 +4,18 @@ This repo contains the standalone `context` CLI and MCP server.
 
 ## Stack
 
-- Runtime and package manager: Bun.
-- Language: TypeScript.
-- Effects and services: Effect v4.
+- CLI and MCP server: [Blood](https://github.com/anomalyco/blood), pinned in `mise.toml`, under `blood/`.
+- OpenCode plugin and docs site: TypeScript on Bun, with Effect v4.
 - Docs: Blume with `@timmo001/docs-kit` under `docs/`.
 - Task runner: mise.
 
 ## Rules
 
-- Keep code at the repo root under `src/`.
-- Keep CLI metadata in `src/cli/spec.ts`; help consumes it. The generated docs come from the Blood version's copy (`blood/cli/spec.blood` and `blood/mcp/data.blood`), so keep the two in step.
+- Keep the CLI's code under `blood/`; `blood/README.md` describes its layout.
+- Keep CLI metadata in `blood/cli/spec.blood` and MCP metadata in `blood/mcp/data.blood`; help and the generated docs read them.
+- The version is set only in `blood/version.blood`; the root `package.json` stays `0.0.0`.
 - Keep portable Context skills under `skills/`, with separate `context-cli` and `context-mcp` workflows. The docs site publishes `skills/` at `/.well-known/agent-skills/`. Skills for working on this repository stay in `.agents/skills/`. Keep other harness-specific integrations in their owning repositories.
-- `opencode-plugin/` is the Context OpenCode plugin, loaded from this repository. It registers the `context` Code Mode namespace from `context agent tools --json` (`src/agent/tools.ts`) and runs each tool with `context agent call` in the session's directory, so a new tool there needs no plugin change. It has its own `bun.lock`, outside the workspace, because it pins OpenCode's `@opencode/plugin` and Effect versions; `mise run typecheck` installs and checks it.
+- `opencode-plugin/` is the Context OpenCode plugin, loaded from this repository. It registers the `context` Code Mode namespace from `context agent tools --json` (`blood/agent/manifest.blood`) and runs each tool with `context agent call` in the session's directory, so a new tool there needs no plugin change. It has its own `bun.lock` because it pins OpenCode's `@opencode/plugin` and Effect versions; `mise run typecheck` installs and checks it.
 - Regenerate generated docs with `mise run docs:gen` after changing CLI or MCP metadata.
 - Do not hand-edit generated docs pages.
 

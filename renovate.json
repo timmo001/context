@@ -4,18 +4,12 @@
   "extends": ["github>timmo001/renovate-config"],
   "packageRules": [
     {
-      "description": "Keep TypeScript on the stable version @effect/tsgo patches; review this guard when upgrading the patcher.",
-      "matchDepNames": ["typescript"],
-      "matchFileNames": ["package.json"],
-      "allowedVersions": "7.0.2"
-    },
-    {
       "description": "@astrojs/cloudflare 15 no longer writes dist/server/wrangler.json, which Blume 2.3.0 (peer ^14) and docs-kit's blumeWorker need, so the docs deploy fails. Hold until Blume supports 15.",
       "matchPackageNames": ["@astrojs/cloudflare"],
       "allowedVersions": "<15"
     },
     {
-      "description": "Blood's version is also locked in blood/package.lock, which no updater can move. Update it by hand: mise.toml, mise.lock and `blood pkg lock`.",
+      "description": "Blood's version is also in blood/package.lock and .scripts/linux/PKGBUILD, which no updater can move. Update it by hand: mise.toml, mise.lock, `blood pkg lock` and the PKGBUILD's version and checksums.",
       "matchDepNames": ["anomalyco/blood", "github:anomalyco/blood"],
       "enabled": false
     },

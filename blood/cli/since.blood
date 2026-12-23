@@ -1,4 +1,4 @@
-/// The `--since` value, as `since.ts` reads it: an epoch timestamp, a relative duration such as
+/// The `--since` value: an epoch timestamp, a relative duration such as
 /// `2d` or `2 days ago`, or an ISO or RFC date.
 namespace context.cli
 

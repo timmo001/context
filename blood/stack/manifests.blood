@@ -1,5 +1,4 @@
-/// The declared dependencies of the manifests outside npm. Mirrors `manifestParsers.ts`, with its
-/// regular expressions written out as scans.
+/// The declared dependencies of the manifests outside npm, read by hand-written scans.
 namespace context.stack
 
 priv fn is_ascii_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }

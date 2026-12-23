@@ -1,4 +1,4 @@
-/// The branch-context snapshot and the options that decide what goes in it. Mirrors `model.ts`.
+/// The branch-context snapshot and the options that decide what goes in it.
 namespace context.git
 
 /// Which sections to collect and render.

@@ -1,5 +1,4 @@
-/// The tools and resources: what each reads from its arguments and answers. Mirrors
-/// `mcp/tools/context.ts` and `mcp/resources/context.ts`.
+/// The tools and resources: what each reads from its arguments and answers.
 namespace context.mcp
 
 /// The command limits from the environment, read once before any request.

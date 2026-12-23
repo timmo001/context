@@ -1,4 +1,4 @@
-/// The payload `context git --json` prints. Mirrors `renderJson.ts`. Limits count UTF-16 units,
+/// The payload `context git --json` prints. Limits count UTF-16 units,
 /// as JavaScript's string length does.
 namespace context.git
 

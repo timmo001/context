@@ -1,7 +1,6 @@
-/// Collects the branch-context snapshot from git and GitHub. Mirrors `build.ts`.
+/// Collects the branch-context snapshot from git and GitHub.
 ///
-/// The git commands, their arguments and their order are the original's, so a failure names the
-/// same command.
+/// The order of the git commands matters: a failure names the first one that failed.
 namespace context.git
 
 priv const MIN_RECENT_COMMIT_LIMIT: u64 = 10

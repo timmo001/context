@@ -1,5 +1,4 @@
-/// The pull request for the current branch, read with `gh api graphql`. Mirrors
-/// `pullRequest.ts` and the two queries `@timmo001/effect-gh` sends. Nothing here ever fails
+/// The pull request for the current branch, read with `gh api graphql`. Nothing here ever fails
 /// the command: a lookup that doesn't work becomes a warning.
 namespace context.git
 

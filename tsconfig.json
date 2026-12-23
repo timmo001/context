@@ -1,5 +1,4 @@
 {
-  "$schema": "./node_modules/@effect/tsgo/schema.json",
   "compilerOptions": {
     "target": "ESNext",
     "module": "ESNext",
@@ -7,18 +6,8 @@
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "outDir": "dist-ts",
-    "rootDir": ".",
-    "types": ["bun"],
-    "plugins": [
-      {
-        "name": "@effect/language-service",
-        "ignoreEffectWarningsInTscExitCode": true,
-        "diagnosticSeverity": {
-          "unstableApiUsage": "off"
-        }
-      }
-    ]
+    "noEmit": true,
+    "types": ["bun"]
   },
-  "include": ["src", "packages/*/src"]
+  "include": ["test"]
 }

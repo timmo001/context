@@ -1,4 +1,4 @@
-/// The help text, as `help.ts` renders it from the description.
+/// The help text, rendered from the description.
 namespace context.cli
 
 priv struct Row {

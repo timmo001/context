@@ -15,13 +15,16 @@ npx skills add timmo001/context
 npx skills add https://context.timmo.dev
 ```
 
-Stable releases use a semver version shared by the CLI and
-`@timmo001/effect-context`. Create a blank GitHub draft tagged with it,
-optionally generate its release notes, then publish it to build
-Linux archives, deb and RPM packages, publish the library to npm and JSR, and
-update `context-bin` in the AUR.
+Stable releases use semver. Create a blank GitHub draft tagged with the
+version, optionally generate its release notes, then publish it to build Linux
+archives, deb and RPM packages, and update `context-bin` in the AUR.
 `context-git` continues to track relevant changes on `main`.
 Download stable assets from the [GitHub releases page](https://github.com/timmo001/context/releases).
+They need Linux with glibc 2.34 or newer, such as Ubuntu 22.04, Debian 12 or
+Red Hat 9.
 
-For local development, run `mise run install` and `mise run build`, then use
-`dist/context`.
+`context` is written in [Blood](https://github.com/anomalyco/blood), in
+[`blood/`](blood/README.md). For local development, run `mise install` and
+`mise run build` (which needs Clang 16 or newer), then use `dist/context`.
+
+The `@timmo001/effect-context` library is no longer developed.

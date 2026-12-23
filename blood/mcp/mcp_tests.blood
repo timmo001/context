@@ -1,4 +1,4 @@
-/// The behaviour of `test/mcp/context.test.ts`.
+/// The MCP tools and resources.
 namespace context.mcp
 
 /// The reply to one request, after `initialize` has settled the newest protocol.

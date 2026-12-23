@@ -1,4 +1,4 @@
-/// `context agent call`: one tool run with its JSON input. Mirrors `agent/tools.ts`.
+/// `context agent call`: one tool run with its JSON input.
 namespace context.agent
 
 pub struct AgentError {

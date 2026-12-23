@@ -1,4 +1,4 @@
-/// The text `context git` prints. Mirrors `renderText.ts`.
+/// The text `context git` prints.
 namespace context.git
 
 /// The lines so far, joined by newlines.

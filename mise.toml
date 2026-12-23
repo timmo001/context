@@ -18,24 +18,14 @@ shellcheck = "0.12.0"
 description = "Install context dependencies"
 run = "bun install --frozen-lockfile"
 
-[tasks.dev]
-description = "Run context in watch mode"
-depends = ["install"]
-run = "bun run dev"
-
 [tasks.build]
 description = "Compile the context binary to dist/context"
 dir = "blood"
 wait_for = ["blood:check", "blood:test"]
 run = "blood build context.main -o ../dist/context --release"
 
-[tasks."build:packages"]
-description = "Build the @timmo001/effect-context package"
-depends = ["install"]
-run = "bun run build:packages"
-
 [tasks.typecheck]
-description = "Type-check the context source"
+description = "Type-check the tests and the OpenCode plugin"
 depends = ["install"]
 run = [
   "bun ./node_modules/typescript/bin/tsc --noEmit",
@@ -68,12 +58,11 @@ wait_for = ["docs:gen"]
 run = "bun run format:check"
 
 [tasks.check]
-description = "Lint, type-check, verify formatting, build the library package and check the docs site"
+description = "Lint, type-check, verify formatting and check the docs site"
 depends = [
   "lint",
   "typecheck",
   "format:check",
-  "build:packages",
   "docs:check",
   "blood:check",
 ]

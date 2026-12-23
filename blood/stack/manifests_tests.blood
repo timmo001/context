@@ -1,4 +1,4 @@
-/// The behaviour of `test/stack/manifestParsers.test.ts`.
+/// The manifest parsers.
 namespace context.stack
 
 priv fn listed(names: Vec<str>) -> str { std.text.join(names, ",") }

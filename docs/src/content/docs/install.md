@@ -19,16 +19,14 @@ yay -S context-git
 
 Both packages install the `context` binary plus Bash, Fish, and Zsh completions.
 
-Stable releases use a semver version shared by the CLI and
-`@timmo001/effect-context`. Create a blank GitHub draft tagged with it,
-optionally generate its release notes, then publish it to build Linux
-archives, deb and RPM packages, publish the library to npm and JSR, and update
-`context-bin`.
+Stable releases use semver. Create a blank GitHub draft tagged with the
+version, optionally generate its release notes, then publish it to build Linux
+archives, deb and RPM packages, and update `context-bin`.
 
 ## Runtime Requirements
 
-Release binaries are standalone and do not require Bun, Node.js, or npm
-packages at runtime. `context` uses these external commands:
+Release binaries run on Linux with glibc 2.34 or newer, such as Ubuntu 22.04,
+Debian 12 or Red Hat 9. `context` uses these external commands:
 
 - `git` is required for Git and stack context.
 - `gh` is optional. It adds GitHub pull request context when available; missing
@@ -50,12 +48,16 @@ sudo dnf install ./context-VERSION-1.ARCH.rpm
 
 ## Build Locally
 
-Use the mise tasks to install dependencies and build the binary. The repo pins Node and Bun through mise.
+`context` is written in [Blood](https://github.com/anomalyco/blood). Building it
+needs Clang 16 or newer; mise installs the pinned Blood release.
 
 ```bash
-mise run install
+mise install
 mise run build
 ```
+
+Building `context-git` on x86-64 also needs a processor with AVX2, because
+Blood's compiler does. The built program doesn't.
 
 The compiled binary is written to `dist/context`. Run it directly or put it somewhere on your `PATH`:
 

@@ -1,4 +1,4 @@
-/// Shell completions, byte for byte as `completions.ts` renders them from the description.
+/// Shell completions, rendered from the description.
 namespace context.cli
 
 priv fn words(values: Vec<str>) -> str { std.text.join(values, " ") }

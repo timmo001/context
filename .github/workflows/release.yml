@@ -195,36 +195,6 @@ jobs:
           gh release upload "$RELEASE_VERSION" .release-assets/*
           --repo "$GITHUB_REPOSITORY" --clobber
 
-  effect-context-npm:
-    name: effect-context npm
-    needs: validate-release
-    permissions:
-      contents: read
-      id-token: write
-    uses: timmo001/workflows/.github/workflows/publish-npm-package.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
-    with:
-      package-path: packages/effect-context
-      check-command: >-
-        cd ../.. && bun install --cwd docs --frozen-lockfile &&
-        bun run lint &&
-        bun ./node_modules/typescript/bin/tsc --noEmit &&
-        bun run format:check && bun test
-
-  effect-context-jsr:
-    name: effect-context JSR
-    needs: validate-release
-    permissions:
-      contents: read
-      id-token: write
-    uses: timmo001/workflows/.github/workflows/publish-jsr-package.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
-    with:
-      package-path: packages/effect-context
-      check-command: >-
-        (cd ../.. && bun install --cwd docs --frozen-lockfile &&
-        bun run lint &&
-        bun ./node_modules/typescript/bin/tsc --noEmit &&
-        bun run format:check && bun test) && bun run build
-
   prepare-arch-bin:
     name: Prepare Arch package (context-bin)
     needs: release

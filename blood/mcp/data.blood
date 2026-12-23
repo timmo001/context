@@ -1,5 +1,4 @@
-/// What the server lists, as the original answers it: the JSON Schemas Effect derives from the
-/// TypeScript schemas, written out.
+/// What the server lists: the tools' JSON Schemas and descriptions, written out.
 namespace context.mcp
 
 @derive(std.Json)

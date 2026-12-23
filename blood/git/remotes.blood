@@ -1,4 +1,4 @@
-/// Remote names and URLs. Mirrors `remotes.ts` and `sanitiseRemoteUrl` in `build.ts`.
+/// Remote names and URLs.
 namespace context.git
 
 pub struct Remotes {

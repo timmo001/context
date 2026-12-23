@@ -1,5 +1,4 @@
-/// The bounded `--json` payload. Mirrors `renderJson.ts`, writing members in the order its
-/// objects hold them.
+/// The bounded `--json` payload. Member order is part of the output.
 namespace context.stack
 
 priv struct OutLanguage { name: Vec<u8>, files: u64, locations: Vec<Vec<u8>> }

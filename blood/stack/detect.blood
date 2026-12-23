@@ -1,5 +1,5 @@
-/// Detects a Git worktree's stack within the original's caps. Mirrors `detect.ts`, including the
-/// order truncations and warnings are recorded in.
+/// Detects a Git worktree's stack within fixed caps. The order truncations and warnings are
+/// recorded in is part of the output.
 namespace context.stack
 
 pub struct Options {

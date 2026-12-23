@@ -1,4 +1,4 @@
-/// The behaviour of `test/stack/detect.test.ts`.
+/// Stack detection.
 namespace context.stack
 
 priv fn repository() -> std.r#test.TempDir needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {

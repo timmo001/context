@@ -1,6 +1,5 @@
-/// The one description of the command line: help, completions and argument parsing all read it, as
-/// they read `spec.ts`. It is plain data, so a development entry point can print it as JSON for
-/// the docs generators.
+/// The one description of the command line: help, completions and argument parsing all read it. It
+/// is plain data, so a development entry point can print it as JSON for the docs generators.
 namespace context.cli
 
 /// What an option takes: nothing, or a `--since` time.

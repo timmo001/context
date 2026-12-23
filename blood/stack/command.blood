@@ -1,4 +1,4 @@
-/// `context stack`: its options and output. Mirrors `commands/Context.ts`.
+/// `context stack`: its options and output.
 namespace context.stack
 
 priv const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000

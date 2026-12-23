@@ -1,4 +1,4 @@
-/// `context git`: its options and output. Mirrors `commands/Context.ts` and `git-options.ts`.
+/// `context git`: its options and output.
 namespace context.git
 
 priv const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000

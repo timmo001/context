@@ -1,4 +1,4 @@
-/// Parsers for git's NUL-delimited output. Mirrors `parsing.ts` and the log parsing in `build.ts`.
+/// Parsers for git's NUL-delimited output.
 namespace context.git
 
 /// The token that starts a commit in log output.

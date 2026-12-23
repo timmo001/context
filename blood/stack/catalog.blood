@@ -1,4 +1,4 @@
-/// What is detected from which names. Mirrors `catalog.ts`.
+/// What is detected from which names.
 namespace context.stack
 
 // Tool kinds as bits, in the order their names sort.

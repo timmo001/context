@@ -1,4 +1,5 @@
 namespace context
 
-/// The release's version. `package.json` carries it too while the TypeScript version ships.
+/// The release's version, and the only place it's set. The packaging scripts and the release
+/// workflow read this line.
 pub const VERSION: str = "1.2.2"

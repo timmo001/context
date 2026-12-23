@@ -1,4 +1,4 @@
-/// Parses the command line as `args.ts` does, with its messages, from the description.
+/// Parses the command line from the description.
 namespace context.cli
 
 pub struct UsageError {

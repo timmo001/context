@@ -1,4 +1,4 @@
-/// The behaviour of `test/stack/renderers.test.ts`.
+/// The bounded stack renderers.
 namespace context.stack
 
 priv fn snapshot() -> Snapshot {

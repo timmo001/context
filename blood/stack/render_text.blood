@@ -1,4 +1,4 @@
-/// The bounded text output. Mirrors `renderText.ts`.
+/// The bounded text output.
 namespace context.stack
 
 /// The pieces joined with nothing between them.

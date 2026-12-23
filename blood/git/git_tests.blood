@@ -1,4 +1,4 @@
-/// The behaviour of `test/git` and of the git parts of `test/cli/args.test.ts`.
+/// `context git`: its options, parsers and pull request reading.
 namespace context.git
 
 priv fn drop_dir(move dir: std.r#test.TempDir) needs { std.sys.Fs } {

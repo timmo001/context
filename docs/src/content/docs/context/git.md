@@ -34,7 +34,7 @@ Use `--no-pr`, `--no-description`, `--no-branch-metadata`, `--no-status`, and `-
 
 ## Pull Requests
 
-On a feature branch, `context git` attempts to read the pull request with `gh pr view`. The PR lookup is resilient: missing `gh`, a missing PR, or network errors do not fail the command. Extra PR sections are opt-in with `--comments`, `--reviews`, `--labels`, and `--checks`.
+On a feature branch, `context git` attempts to read the pull request with `gh api graphql`. The PR lookup is resilient: missing `gh`, a missing PR, or network errors do not fail the command. Extra PR sections are opt-in with `--comments`, `--reviews`, `--labels`, and `--checks`.
 
 Git data required for an enabled section is not optional. If status, commit, work-scope, or requested diff collection fails, the command fails instead of presenting an empty section as authoritative.
 

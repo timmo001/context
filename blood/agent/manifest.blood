@@ -1,5 +1,5 @@
-/// What `context agent tools --json` prints: the original's manifest, written out. The tools need
-/// only git, so they're always available.
+/// What `context agent tools --json` prints, written out. The tools need only git, so they're
+/// always available.
 namespace context.agent
 
 pub const MANIFEST: str = r#"{
