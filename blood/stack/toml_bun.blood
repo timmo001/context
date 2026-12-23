@@ -9,25 +9,74 @@ pub struct BadToml {}
 priv const LEAP_SECOND: str = "a leap second must end a UTC month"
 priv const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991
 
-/// Bun takes second 60 in any time, so each one `toml` refuses is read as 59.
-priv fn parse_any_leap_second(text: str) -> toml.Value fails { BadToml } {
-    let source = text.clone()
-    loop (tries: u64 = 0) {
-        let parsed = try toml.parse(source)
-        match move parsed {
-            .Ok(value) => break value,
-            .Err(error) => {
-                let at = error.offset
-                if tries >= 16 || error.msg != LEAP_SECOND || at + 2 > source.len() || source.byte(at) != '6' {
-                    fail BadToml {}
-                }
-                let bytes = std.bytes.of_str(source)
-                bytes[at] = '5'
-                bytes[at + 1] = '9'
-                source = std.text.from_utf8_lossy(bytes)
-                continue(tries + 1)
-            },
+priv struct Parsed {
+    value: toml.Value,
+    /// What `toml` accepted: the document with any second of 60 read as 59.
+    source: str,
+}
+
+/// Past the string that opens at `at`.
+priv fn past_string(s: [u8], at: u64) -> u64 {
+    let quote = s[at]
+    let long = at + 2 < s.len() && s[at + 1] == quote && s[at + 2] == quote
+    loop (i: u64 = if long { at + 3 } else { at + 1 }) {
+        if i >= s.len() { break s.len() }
+        if s[i] == '\\' && quote == '"' { continue(i + 2) }
+        if s[i] != quote { continue(i + 1) }
+        if !long { break i + 1 }
+        if i + 2 < s.len() && s[i + 1] == quote && s[i + 2] == quote {
+            // Up to two more quotes belong to the string.
+            let end = loop (j: u64 = i + 3) {
+                if j >= s.len() || j >= i + 5 || s[j] != quote { break j }
+                continue(j + 1)
+            }
+            break end
         }
+        continue(i + 1)
+    }
+}
+
+/// Whether `hh:mm:60` starts at `at`.
+priv fn leap_time_at(s: [u8], at: u64) -> bool {
+    if at + 8 > s.len() { return false }
+    for i in [0u64, 1, 3, 4] {
+        if s[at + i] < '0' || s[at + i] > '9' { return false }
+    }
+    s[at + 2] == ':' && s[at + 5] == ':' && s[at + 6] == '6' && s[at + 7] == '0'
+}
+
+/// `text` with every second of 60 outside strings and comments read as 59.
+priv fn without_leap_seconds(text: str) -> str {
+    let s: [u8] = text
+    let out = std.bytes.of_str(text)
+    loop (i: u64 = 0) {
+        if i >= s.len() { break }
+        if s[i] == '#' { continue(std.bytes.find_byte(s, i, s.len(), '\n')) }
+        if s[i] == '"' || s[i] == '\'' { continue(past_string(s, i)) }
+        if leap_time_at(s, i) {
+            out[i + 6] = '5'
+            out[i + 7] = '9'
+            continue(i + 8)
+        }
+        continue(i + 1)
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// Bun takes second 60 in any time, so when `toml` refuses one, all of them are read as 59.
+priv fn parse_any_leap_second(text: str) -> Parsed fails { BadToml } {
+    let first = try toml.parse(text)
+    match move first {
+        .Ok(value) => Parsed { value, source: text.clone() },
+        .Err(error) => {
+            if error.msg != LEAP_SECOND { fail BadToml {} }
+            let source = without_leap_seconds(text)
+            let second = try toml.parse(source)
+            match move second {
+                .Ok(value) => Parsed { value, source },
+                .Err(_) => fail BadToml {},
+            }
+        },
     }
 }
 
@@ -51,15 +100,20 @@ priv fn integers_are_safe(value: toml.Value) -> bool {
     }
 }
 
-priv fn push_segment(mut path: str, key: str, index: Option<u64>) {
-    std.text.push_u64(mut path, key.len())
-    path.push(":")
-    path.push(key)
-    if index is .Some(i) {
-        path.push("#")
-        std.text.push_u64(mut path, i)
-    }
-    path.push("/")
+/// A table's path as a number: `ids` names each by its parent's number, array index and key, so
+/// a long table name isn't copied for every key under it.
+priv fn table_id(mut ids: std.BTreeMap<str, u64>, parent: u64, key: str, index: Option<u64>) -> u64 {
+    let name = std.text.with_capacity(key.len() + 16)
+    std.text.push_u64(mut name, parent)
+    name.push("/")
+    if index is .Some(i) { std.text.push_u64(mut name, i) }
+    name.push("/")
+    name.push(key)
+    let known: Option<u64> = if ids.get_view(name) is .Some(found) { .Some(found.to_owned()) } else { .None }
+    if known is .Some(id) { return id }
+    let id = ids.len() + 1
+    ids.insert(name, id)
+    id
 }
 
 /// Bun refuses a dotted key that reaches into a table some header only implied, which `toml`
@@ -70,26 +124,28 @@ priv fn dotted_keys_stay_local(text: str) -> bool {
         .Ok(found) => found,
         .Err(_) => return true,
     }
-    let explicit = std.BTreeSet.new<str>()
-    let implied = std.BTreeSet.new<str>()
+    let ids = std.BTreeMap.new<str, u64>()
+    let explicit = std.BTreeSet.new<u64>()
+    let implied = std.BTreeSet.new<u64>()
     for section in cst.sections {
-        let base = ""
+        // The root table is 0.
+        let base: u64 = 0
         for i in 0..section.addr.len() {
-            push_segment(mut base, section.addr[i].key, section.addr[i].aot_index)
+            base = table_id(mut ids, base, section.addr[i].key, section.addr[i].aot_index)
             if i + 1 < section.addr.len() && section.addr[i].aot_index is .None && !explicit.contains(base) {
-                let _ = implied.insert(base.clone())
+                let _ = implied.insert(base)
             }
         }
-        if !base.is_empty() {
+        if base != 0 {
             let _ = implied.remove(base)
-            let _ = explicit.insert(base.clone())
+            let _ = explicit.insert(base)
         }
         for item in section.items {
             if item is .Entry(entry) {
-                let path = base.clone()
+                let path = base
                 for i in 0..entry.keys.len() {
                     if i + 1 == entry.keys.len() { break }
-                    push_segment(mut path, entry.keys[i].name, .None)
+                    path = table_id(mut ids, path, entry.keys[i].name, .None)
                     if implied.contains(path) { return false }
                 }
             }
@@ -102,8 +158,9 @@ priv fn dotted_keys_stay_local(text: str) -> bool {
 pub fn parse_toml(text: str) -> toml.Value fails { BadToml } {
     // The decoder has dropped one BOM by now; Bun's parser drops one more.
     let source: str = if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text.clone() }
-    let value = parse_any_leap_second(source)?
-    if !integers_are_safe(value) || !dotted_keys_stay_local(source) { fail BadToml {} }
+    let parsed = parse_any_leap_second(source)?
+    if !integers_are_safe(parsed.value) || !dotted_keys_stay_local(parsed.source) { fail BadToml {} }
+    let Parsed { value, .. } = move parsed
     value
 }
 
