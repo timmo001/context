@@ -32,161 +32,146 @@ pub fn parse_default_branch(ref_name: str, remote: str) -> Option<str> {
     .Some(ref_name[prefix.len()..ref_name.len()].clone())
 }
 
-/// The index of the last `@` in `s[from..end]`, else `end`.
-priv fn last_at(s: [u8], from: u64, end: u64) -> u64 {
-    loop (i: u64 = end) {
-        if i <= from { break end }
+/// The index of the last `@` in `s[from..]`, else its length.
+priv fn last_at(s: [u8], from: u64) -> u64 {
+    loop (i: u64 = s.len()) {
+        if i <= from { break s.len() }
         if s[i - 1] == '@' { break i - 1 }
         continue(i - 1)
     }
 }
 
-priv fn first_of(s: [u8], from: u64, end: u64, a: u8, b: u8, c: u8) -> u64 {
-    loop (i: u64 = from) {
-        if i >= end || s[i] == a || s[i] == b || s[i] == c { break i }
+/// A JavaScript `\w`, `.` or `-`.
+priv fn is_name(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-'
+}
+
+priv fn all_name(s: [u8]) -> bool {
+    loop (i: u64 = 0) {
+        if i >= s.len() { break !s.is_empty() }
+        if !is_name(s[i]) { break false }
         continue(i + 1)
     }
 }
 
-/// `url` without `url[from..to]`.
-priv fn cut(url: str, from: u64, to: u64) -> str {
-    let out: str = url[0..from].clone()
-    out.push(url[to..url.len()])
-    out
-}
-
-/// An HTTP URL as `new URL` writes it, without its user name and password. One that isn't
-/// written `http://` and holds neither is left as it was.
-priv fn parsed_without_userinfo(url: str, literal: bool) -> Option<str> {
-    try {
-        let parsed = std.url.parse(url)?
-        let href: str = parsed.text.clone()
-        if parsed.userinfo.is_empty() { return .Some(if literal { href } else { url.clone() }) }
-        let start = parsed.scheme.len() + 3
-        .Some(cut(href, start, start + parsed.userinfo.len() + 1))
-    } catch {
-        std.Malformed { .. } => .None,
+/// Where the first of the four bytes is at or past `from`, else the length.
+priv fn first_of(s: [u8], from: u64, a: u8, b: u8, c: u8, d: u8) -> u64 {
+    loop (i: u64 = from) {
+        if i >= s.len() || s[i] == a || s[i] == b || s[i] == c || s[i] == d { break i }
+        continue(i + 1)
     }
 }
 
-/// A URL with its credentials taken out: all of the user info for HTTP, only a password
-/// elsewhere, since `ssh://git@host` needs its user.
+/// The end of a run of `[\w.+-]` from `from`.
+priv fn scheme_end(s: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= s.len() || !(is_name(s[i]) || s[i] == '+') { break i }
+        continue(i + 1)
+    }
+}
+
+priv fn is_slash(b: u8) -> bool { b == '/' || b == '\\' }
+
+/// Just past two slashes at `at`, of either kind.
+priv fn past_slashes(s: [u8], at: u64) -> Option<u64> {
+    if at + 2 <= s.len() && is_slash(s[at]) && is_slash(s[at + 1]) { .Some(at + 2) } else { .None }
+}
+
+/// Just past `scheme://` or a bare `//` at `from`.
+priv fn past_authority(s: [u8], from: u64) -> Option<u64> {
+    if from < s.len() && ((s[from] >= 'a' && s[from] <= 'z') || (s[from] >= 'A' && s[from] <= 'Z')) {
+        let end = scheme_end(s, from)
+        if end < s.len() && s[end] == ':' {
+            if past_slashes(s, end + 1) is .Some(found) { return .Some(found) }
+        }
+    }
+    past_slashes(s, from)
+}
+
+/// How long a URL's `helper::`, `scheme:` and slashes are, else 0.
+priv fn prefix_len(s: [u8]) -> u64 {
+    let helper = scheme_end(s, 0)
+    if helper > 0 && helper + 2 <= s.len() && s[helper] == ':' && s[helper + 1] == ':' {
+        if past_authority(s, helper + 2) is .Some(found) { return found }
+    }
+    past_authority(s, 0) ?? 0
+}
+
+/// A URL with its credentials taken out, read from the text so that URLs git and URL parsers
+/// read differently are covered too. Only a bare SSH user name is kept.
 pub fn sanitise_remote_url(url: str) -> str {
     let s: [u8] = url
     let n = s.len()
-    let head = context.lib.lower(url[0..url.floor_char_boundary(if n < 8 { n } else { 8 })].clone())
-    let web = head.starts_with("http:") || head.starts_with("https:")
-
-    let literal = head.starts_with("http://") || head.starts_with("https://")
-    if web && (literal || url.contains("@")) {
-        if parsed_without_userinfo(url, literal) is .Some(clean) { return clean }
-        // Unparseable: drop everything up to the last `@`, which may follow a `/` in a password.
-        let at = last_at(s, 0, n)
-        if at == n { return url.clone() }
-        let start = loop (i: u64 = if head.starts_with("https:") { 6u64 } else { 5 }) {
-            if i >= at || (s[i] != '/' && s[i] != '\\') { break i }
-            continue(i + 1)
-        }
-        return cut(url, start, at + 1)
+    let prefix = prefix_len(s)
+    // Like git, read a slash before any colon or `@` as a local path.
+    if prefix == 0 {
+        let first = first_of(s, 0, ':', '@', '/', '/')
+        if first < n && s[first] == '/' { return url.clone() }
     }
-
-    let scheme_end = loop (i: u64 = 0) {
-        if i + 3 > n { break n }
-        if s[i] == ':' && s[i + 1] == '/' && s[i + 2] == '/' { break i }
-        continue(i + 1)
+    let at = last_at(s, prefix)
+    if at == n { return url.clone() }
+    let ssh_user = all_name(s[prefix..at]) && if prefix > 0 {
+        let scheme = context.lib.lower(url[0..prefix].clone())
+        scheme.starts_with("ssh:") || scheme.starts_with("git+ssh:") || scheme.starts_with("ssh+git:")
+    } else {
+        // `host:path` after the `@`.
+        let end = first_of(s, at + 1, ':', '@', '/', '\\')
+        end > at + 1 && end < n && s[end] == ':'
     }
-    if scheme_end == n {
-        // `user:password@host/path`, a URL with its scheme left off.
-        let slash = std.bytes.find_byte(s, 0, n, '/')
-        let at = last_at(s, 0, slash)
-        if at == slash || std.bytes.find_byte(s, 0, at, ':') >= at { return url.clone() }
-        return cut(url, 0, at + 1)
-    }
-
-    let start = scheme_end + 3
-    let end = first_of(s, start, n, '/', '?', '#')
-    let at = last_at(s, start, end)
-    if at < end {
-        if context.lib.lower(url[0..scheme_end].clone()).contains("http") { return cut(url, start, at + 1) }
-        let colon = std.bytes.find_byte(s, start, at, ':')
-        return if colon < at { cut(url, colon, at) } else { url.clone() }
-    }
-    // A password holding `/`, `?` or `#` leaves `user:pa` looking like a host and port.
-    let colon = std.bytes.find_byte(s, start, end, ':')
-    if colon >= end || s[start] == '[' { return url.clone() }
-    let port = loop (i: u64 = colon + 1) {
-        if i >= end { break true }
-        if s[i] < '0' || s[i] > '9' { break false }
-        continue(i + 1)
-    }
-    if port { return url.clone() }
-    let later = last_at(s, end, n)
-    if later == n { url.clone() } else { cut(url, start, later + 1) }
+    if ssh_user { return url.clone() }
+    let out: str = url[0..prefix].clone()
+    out.push(url[at + 1..n])
+    out
 }
 
-struct Location {
-    host: str,
-    path: str,
-}
-
-/// `[user@]host:path`, git's scp form.
-priv fn scp_from(url: str, from: u64) -> Option<Location> {
+/// The path of a remote URL on github.com, in scp or `scheme://` form.
+priv fn github_path(url: str) -> Option<str> {
     let s: [u8] = url
     let n = s.len()
-    let colon = loop (i: u64 = from) {
-        if i >= n || s[i] == ':' || s[i] == '/' { break i }
+    let user = first_of(s, 0, '@', '/', ':', ':')
+    let host = if user > 0 && user < n && s[user] == '@' { user + 1 } else { 0 }
+    let head = context.lib.lower(url)
+    let scp: [u8] = "github.com:"
+    let is_scp = host + scp.len() < n && s[host + scp.len()] != '/' && loop (i: u64 = 0) {
+        if i >= scp.len() { break true }
+        let b = s[host + i]
+        if (if b >= 'A' && b <= 'Z' { b + 32 } else { b }) != scp[i] { break false }
         continue(i + 1)
     }
-    if colon == from || colon + 1 >= n || s[colon] != ':' || s[colon + 1] == '/' { return .None }
-    if context.lib.has_terminator(s, colon + 1) { return .None }
-    .Some(Location { host: url[from..colon].clone(), path: url[colon + 1..n].clone() })
-}
-
-priv fn location(url: str) -> Option<Location> {
-    let s: [u8] = url
-    let user = loop (i: u64 = 0) {
-        if i >= s.len() || s[i] == '@' || s[i] == '/' { break i }
-        continue(i + 1)
+    if is_scp { return .Some(url[host + scp.len()..n].clone()) }
+    if !(head.starts_with("http://") || head.starts_with("https://") || head.starts_with("ssh://") || head.starts_with("git://") || head.starts_with("git+ssh://") || head.starts_with("ssh+git://")) {
+        return .None
     }
-    if user > 0 && user < s.len() && s[user] == '@' {
-        if scp_from(url, user + 1) is .Some(found) { return .Some(move found) }
-    }
-    if scp_from(url, 0) is .Some(found) { return .Some(move found) }
     try {
         let parsed = std.url.parse(url)?
-        .Some(Location { host: parsed.host.clone(), path: parsed.path.clone() })
+        if context.lib.lower(parsed.host) != "github.com" { return .None }
+        .Some(parsed.path.clone())
     } catch {
         std.Malformed { .. } => .None,
     }
 }
 
-/// `OWNER/REPO` when `repository`, as `parse_remote_repository` writes it, is on github.com.
-pub fn on_github(repository: str) -> Option<str> {
-    let parts = repository.split("/")
-    if parts.len() == 2 { return .Some(repository.clone()) }
-    if context.lib.lower(parts[0].clone()) != "github.com" { return .None }
-    .Some("${parts[1]}/${parts[2]}")
-}
-
-/// `[HOST/]OWNER/REPO` for a remote URL, the host left out for github.com.
-pub fn parse_remote_repository(url: str) -> Option<str> {
-    let .Some(found) = location(url) else { return .None }
-    let path = if found.path.ends_with(".git/") {
-        found.path[0..found.path.len() - 5].clone()
-    } else if found.path.ends_with(".git") {
-        found.path[0..found.path.len() - 4].clone()
+/// `OWNER/REPO` for a remote URL on github.com, else nothing, as for any host in doubt.
+pub fn parse_github_repository(url: str) -> Option<str> {
+    let s: [u8] = url
+    // git and URL parsers read backslashes and spaces differently.
+    for i in 0..s.len() {
+        if s[i] == '\\' || context.lib.space_len(s, i) > 0 { return .None }
+    }
+    let .Some(found) = github_path(url) else { return .None }
+    let path = if found.ends_with(".git/") {
+        found[0..found.len() - 5].clone()
+    } else if found.ends_with(".git") {
+        found[0..found.len() - 4].clone()
     } else {
-        found.path.clone()
+        found.clone()
     }
     let parts: Vec<str> = Vec.new()
     for part in path.split("/") {
         if part.is_empty() { continue }
+        if parts.len() == 2 || !all_name(part.clone()) { return .None }
         parts.push(part.clone())
-        if parts.len() == 2 { break }
     }
-    if parts.len() != 2 || found.host.is_empty() { return .None }
-    let owner = parts[0].clone()
-    let name = parts[1].clone()
-    let host = found.host.clone()
-    .Some(if host == "github.com" { "$owner/$name" } else { "$host/$owner/$name" })
+    if parts.len() != 2 { return .None }
+    .Some("${parts[0]}/${parts[1]}")
 }

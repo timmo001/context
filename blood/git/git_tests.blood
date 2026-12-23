@@ -14,19 +14,15 @@ priv fn run_in(root: str, args: Vec<str>) needs { std.sys.Process } {
 test "remote details lose their credentials, parsed or not" {
     let cases: Vec<(str, str)> = [
         ("https://user:s3cret@github.com/o/r", "https://github.com/o/r"),
-        ("HTTPS://token@Example.COM:443/a b.git", "https://example.com/a%20b.git"),
-        ("http://me:pw@host:80/o/r?x=1#f", "http://host/o/r?x=1#f"),
+        ("HTTPS://token@Example.COM:443/a b.git", "HTTPS://Example.COM:443/a b.git"),
         ("https://user:pa/ss@host:bad/o/r", "https://host:bad/o/r"),
-        ("https://a@b@host:bad/o", "https://host:bad/o"),
-        ("https:\\\\user:pw@host\\o", "https://host/o"),
-        ("ssh://user:pw@host/o/r", "ssh://user@host/o/r"),
-        ("ssh://user:pa/ss@host/o/r", "ssh://host/o/r"),
-        ("git+https://token@host/o/r", "git+https://host/o/r"),
-        ("user:pw@host/o/r", "host/o/r"),
+        ("https:\\\\demo:s3cret@host\\owner", "https:\\\\host\\owner"),
+        ("helper::https://token@host/o/r", "helper::https://host/o/r"),
+        ("ssh://user:pw@host/o/r", "ssh://host/o/r"),
+        ("demo:s3cret@host/owner/repo", "host/owner/repo"),
         ("ssh://git@github.com:22/o/r", "ssh://git@github.com:22/o/r"),
-        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ("git@gitlab.example.invalid:o/r.git", "git@gitlab.example.invalid:o/r.git"),
         ("/srv/repos/r@v1", "/srv/repos/r@v1"),
-        ("https:~\\a@b", "https:~\\a@b"),
     ]
     for case in cases {
         let (given, expected) = case
@@ -34,32 +30,26 @@ test "remote details lose their credentials, parsed or not" {
     }
 }
 
-test "a remote URL names its repository" {
+test "only a github.com remote names a repository to look up" {
     let cases: Vec<(str, str)> = [
         ("git@github.com:owner/repo.git", "owner/repo"),
-        ("https://user:pw@GitHub.com/owner/repo.git/", "owner/repo"),
-        ("ssh://git@GitHub.com/owner/repo", "GitHub.com/owner/repo"),
-        ("https://ghe.example.com:8443/owner/repo", "ghe.example.com/owner/repo"),
-        ("host:owner/repo/extra", "host/owner/repo"),
-        ("/srv/repos/r.git", ""),
-        ("https://github.com/owner", ""),
+        ("github.com:owner/repo", "owner/repo"),
+        ("ssh://git@github.com/owner/repo.git", "owner/repo"),
+        ("https://github.com/owner/repo.git", "owner/repo"),
+        ("https://user:secret@GitHub.com/owner/repo/", "owner/repo"),
+        ("https://gitlab.example.invalid/owner/repo.git", ""),
+        ("https://github.com.example.invalid/owner/repo", ""),
+        ("https://github.com@example.invalid/owner/repo", ""),
+        ("https://github.com:secret@example.invalid/owner/repo", ""),
+        ("https://example.invalid\\@github.com/owner/repo", ""),
+        ("github.com:secret@example.invalid/owner/repo", ""),
+        ("demo:secret@github.com/owner/repo", ""),
+        ("file://github.com/owner/repo", ""),
+        ("../owner/repo", ""),
     ]
     for case in cases {
         let (given, expected) = case
-        assert (parse_remote_repository(given.clone()) ?? "") == expected.clone()
-    }
-}
-
-test "only github.com is asked for a pull request" {
-    let cases: Vec<(str, str)> = [
-        ("owner/repo", "owner/repo"),
-        ("GitHub.com/owner/repo", "owner/repo"),
-        ("www.github.com/owner/repo", ""),
-        ("ghe.example.com/owner/repo", ""),
-    ]
-    for case in cases {
-        let (given, expected) = case
-        assert (on_github(given.clone()) ?? "") == expected.clone()
+        assert (parse_github_repository(given.clone()) ?? "") == expected.clone()
     }
 }
 

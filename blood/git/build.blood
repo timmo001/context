@@ -403,21 +403,15 @@ pub fn build_context(runner: Runner, options: Options) -> BranchContext needs { 
     } else {
         .None
     }
-    let repository: Option<str> = if remote_url is .Some(url) { parse_remote_repository(url) } else { .None }
+    let repository: Option<str> = if remote_url is .Some(url) { parse_github_repository(url) } else { .None }
     let pull_request: Option<PullRequest> = .None
     let pull_warnings: Vec<str> = Vec.new()
-    if wants {
-        if repository is .Some(found_repository) {
-            // Only github.com is asked, so no token of gh's can reach another host.
-            if on_github(found_repository) is .Some(name) {
-                let result = collect_pull_request(runner, options, name, branch)
-                let PullResult { data, warnings } = move result
-                pull_request = data
-                pull_warnings = warnings
-            }
-        } else {
-            warnings.push("Skipped pull request collection: the default remote is not a GitHub repository.")
-        }
+    // Only github.com is looked up: the token must not reach any other host.
+    if repository is .Some(found_repository) {
+        let result = collect_pull_request(runner, options, found_repository, branch)
+        let PullResult { data, warnings } = move result
+        pull_request = data
+        pull_warnings = warnings
     }
     if options.pull_request && !branch.is_empty() && on_default is .None {
         warnings.push("Skipped pull request collection: default branch is unresolved.")
