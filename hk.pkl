@@ -1,13 +1,24 @@
 // Pre-push checks: the shared base from timmo001/workflows, plus the source
 // lint. Tests, types and generated files are left to CI and `mise run check`.
 // Run them by hand with `hk check`.
+// The Arch PKGBUILDs are makepkg templates, not shell scripts. CI lints them.
 amends "package://github.com/timmo001/workflows/releases/download/20261215.0/hk-base@20261215.0.0#/base.pkl"
 
 hooks {
   ["pre-push"] {
     steps {
+      ["shellcheck"] {
+        exclude = "**/PKGBUILD*"
+      }
       ["lint"] {
         check = "mise run lint"
+      }
+    }
+  }
+  ["check"] {
+    steps {
+      ["shellcheck"] {
+        exclude = "**/PKGBUILD*"
       }
     }
   }
