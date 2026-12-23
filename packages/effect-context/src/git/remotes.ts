@@ -31,35 +31,40 @@ export function parseDefaultBranch(ref: string, remote: string): string | null {
   return ref.slice(prefix.length) || null;
 }
 
+/** The path of a remote URL on github.com, in scp or `scheme://` form. */
+function gitHubPath(url: string): string | null {
+  const scp = /^(?:[^@/:]+@)?github\.com:(?!\/)(.+)$/i.exec(url);
+
+  if (scp) return scp[1] ?? null;
+
+  if (!/^(?:https?|ssh|git|git\+ssh|ssh\+git):\/\//i.test(url)) return null;
+
+  try {
+    const parsed = new URL(url);
+
+    return parsed.hostname.toLowerCase() === "github.com"
+      ? parsed.pathname
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * `[HOST/]OWNER/REPO` for a git remote URL, with the host left out for
- * github.com, or `null` when the URL names no owner and repository.
+ * `OWNER/REPO` for a git remote URL on github.com, or `null` for any other host
+ * and whenever the host is in doubt.
  */
-export function parseRemoteRepository(url: string): string | null {
-  const scp = /^(?:[^@/]+@)?([^:/]+):(?!\/)(.+)$/.exec(url);
+export function parseGitHubRepository(url: string): string | null {
+  // git and URL parsers read backslashes and spaces differently.
+  if (/[\\\s]/.test(url)) return null;
 
-  const parts = scp
-    ? { host: scp[1] ?? "", path: scp[2] ?? "" }
-    : (() => {
-        try {
-          const parsed = new URL(url);
-
-          return { host: parsed.hostname, path: parsed.pathname };
-        } catch {
-          return null;
-        }
-      })();
-
-  if (!parts) return null;
-
-  const [owner, name] = parts.path
-    .replace(/\.git\/?$/, "")
+  const segments = gitHubPath(url)
+    ?.replace(/\.git\/?$/, "")
     .split("/")
     .filter(Boolean);
 
-  if (!owner || !name || !parts.host) return null;
-
-  return parts.host === "github.com"
-    ? `${owner}/${name}`
-    : `${parts.host}/${owner}/${name}`;
+  return segments?.length === 2 &&
+    segments.every((segment) => /^[\w.-]+$/.test(segment))
+    ? segments.join("/")
+    : null;
 }

@@ -229,6 +229,39 @@ describe("buildBranchContext", () => {
     });
   });
 
+  test.each([
+    [
+      "git@gitlab.example.invalid:owner/repo.git",
+      "git@gitlab.example.invalid:owner/repo.git",
+    ],
+    ["demo:hunter2@example.invalid/owner/repo", "example.invalid/owner/repo"],
+    [
+      String.raw`https:\\demo:hunter2@example.invalid\owner\repo`,
+      String.raw`https:\\example.invalid\owner\repo`,
+    ],
+  ])("looks up no pull request for %s", async (url, printed) => {
+    await withRepository(async (repository) => {
+      await configureResolvedOrigin(repository);
+      await git(repository, ["switch", "-qc", "feature"]);
+      await git(repository, ["remote", "set-url", "origin", url]);
+
+      // `unusedGitHub` dies on any read, which is also when gh gives its token.
+      const context = await collect(
+        repository,
+        repoExecutor(repository),
+        unusedGitHub,
+        { remoteDetails: true },
+      );
+
+      expect(context.pullRequest).toBeNull();
+      expect(context.warnings).toEqual([]);
+      expect(context.branchMetadata?.remoteDetails).toEqual([
+        { name: "origin", fetchUrl: printed, pushUrl: printed },
+      ]);
+      expect(JSON.stringify(context)).not.toContain("hunter2");
+    });
+  });
+
   test("collects committed and working-tree changes in the branch diff", async () => {
     await withRepository(async (repository) => {
       await configureResolvedOrigin(repository);

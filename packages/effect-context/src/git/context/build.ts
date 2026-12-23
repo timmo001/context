@@ -17,7 +17,7 @@ import { escapeTextControls } from "../../lib/text.js";
 import { GitHub } from "../services/GitHub.js";
 import {
   parseDefaultBranch,
-  parseRemoteRepository,
+  parseGitHubRepository,
   resolveDefaultRemote,
 } from "../remotes.js";
 import { formatRelativeTimeAgo } from "../services/relativeTime.js";
@@ -198,19 +198,32 @@ function parseAheadBehind(
     : null;
 }
 
-/** Strip credentials from HTTP(S) remote URLs before exposing them to agents. */
+/**
+ * Strip credentials from a remote URL before exposing it to agents. It works on
+ * the text, so URLs that git and URL parsers read differently are covered too.
+ * Only a bare SSH user name is kept.
+ */
 function sanitiseRemoteUrl(url: string): string {
-  if (!/^https?:\/\//i.test(url)) return url;
+  const prefix =
+    /^(?:[\w.+-]+::)?(?:[a-z][\w.+-]*:)?[\\/]{2}/i.exec(url)?.[0] ?? "";
 
-  try {
-    const parsed = new URL(url);
-    parsed.username = "";
-    parsed.password = "";
+  // Like git, read a slash before any colon or `@` as a local path.
+  if (!prefix && /^[^:@]*\//.test(url)) return url;
 
-    return parsed.toString();
-  } catch {
-    return url.replace(/^(https?:\/\/)[^/@]+@/i, "$1");
-  }
+  const rest = url.slice(prefix.length);
+  const at = rest.lastIndexOf("@");
+
+  if (at < 0) return url;
+
+  const host = rest.slice(at + 1);
+
+  const sshUser =
+    /^[\w.-]+$/.test(rest.slice(0, at)) &&
+    (prefix
+      ? /^(?:ssh|git\+ssh|ssh\+git):/i.test(prefix)
+      : /^[^\\/:@]+:/.test(host));
+
+  return sshUser ? url : `${prefix}${host}`;
 }
 
 /**
@@ -363,21 +376,15 @@ export function buildBranchContext(
         ? yield* probeGit(["remote", "get-url", remote])
         : null;
 
-    const repository = remoteUrl ? parseRemoteRepository(remoteUrl) : null;
+    // Only github.com is looked up: the token must not reach any other host.
+    const repository = remoteUrl ? parseGitHubRepository(remoteUrl) : null;
 
     const prResult: {
       data: PullRequestData | null;
       warnings: readonly string[];
-    } =
-      wantsPullRequest && repository
-        ? yield* collectPullRequest(options, { repository, branch })
-        : { data: null, warnings: [] };
-
-    if (wantsPullRequest && !repository) {
-      warnings.push(
-        "Skipped pull request collection: the default remote is not a GitHub repository.",
-      );
-    }
+    } = repository
+      ? yield* collectPullRequest(options, { repository, branch })
+      : { data: null, warnings: [] };
 
     if (options.pullRequest && branch && onDefaultBranch === null) {
       warnings.push(

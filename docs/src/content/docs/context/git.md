@@ -16,7 +16,7 @@ context git --json
 context git --since "2 days ago"
 ```
 
-The text output includes repository identity, branch/base refs, ahead/behind state, working-tree file lists with line counts, branch changed files, recent commits with pushed/local markers, and an optional pull request block. The default remote is chosen from `upstream`, then `origin`, then the first configured remote. HTTP remote credentials are stripped before remote URLs are printed.
+The text output includes repository identity, branch/base refs, ahead/behind state, working-tree file lists with line counts, branch changed files, recent commits with pushed/local markers, and an optional pull request block. The default remote is chosen from `upstream`, then `origin`, then the first configured remote. Credentials are stripped from remote URLs before they are printed. The pull request is looked up only when the default remote is on github.com.
 
 `context git` does not assume a branch named `main`. If the remote default branch cannot be resolved, the JSON payload records nullable default/base fields and an explicit unresolved work-scope state. Comparisons and pull request lookup that depend on that branch are skipped with warnings.
 
