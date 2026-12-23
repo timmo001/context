@@ -3,9 +3,12 @@ import { basename } from "node:path";
 
 const root = new URL("../..", import.meta.url).pathname;
 
-async function runCli(args: readonly string[]) {
-  const process = Bun.spawn(["bun", "run", "src/index.ts", ...args], {
+const binary = `${root}dist/context`;
+
+async function runCli(args: readonly string[], input?: string) {
+  const process = Bun.spawn([binary, ...args], {
     cwd: root,
+    stdin: input === undefined ? "ignore" : new Response(input),
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -60,4 +63,64 @@ test("runs the primary read-only commands end to end", async () => {
   expect(completions.exitCode).toBe(0);
   expect(completions.stderr).toBe("");
   expect(completions.stdout).toStartWith("#compdef context");
+});
+
+test("lists and runs the agent tools", async () => {
+  const [tools, stack] = await Promise.all([
+    runCli(["agent", "tools", "--json"]),
+    runCli(["agent", "call", "stack"], "{}"),
+  ]);
+
+  expect(tools.exitCode).toBe(0);
+  expect(JSON.parse(tools.stdout)).toMatchObject({
+    available: true,
+    tools: [{ name: "git" }, { name: "stack" }],
+  });
+
+  expect(stack.exitCode).toBe(0);
+  expect(stack.stderr).toBe("");
+  expect(JSON.parse(stack.stdout)).toMatchObject({ name: basename(root) });
+});
+
+test("serves MCP over stdio until the client closes it", async () => {
+  const messages = [
+    {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "1" },
+      },
+    },
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    {
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "stack_context", arguments: {} },
+    },
+  ];
+
+  const result = await runCli(
+    ["mcp"],
+    messages.map((message) => `${JSON.stringify(message)}\n`).join(""),
+  );
+
+  expect(result.exitCode).toBe(0);
+
+  const responses = result.stdout
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+
+  expect(responses.find((response) => response.id === 1)).toMatchObject({
+    result: { serverInfo: { name: "context" } },
+  });
+
+  const call = responses.find((response) => response.id === 2);
+
+  expect(call.result.isError).not.toBe(true);
+  expect(JSON.stringify(call.result.content)).toContain(basename(root));
 });

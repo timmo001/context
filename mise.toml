@@ -24,9 +24,10 @@ depends = ["install"]
 run = "bun run dev"
 
 [tasks.build]
-description = "Compile the context binary"
-depends = ["install"]
-run = "bun run build"
+description = "Compile the context binary to dist/context"
+dir = "blood"
+wait_for = ["blood:check", "blood:test"]
+run = "blood build context.main -o ../dist/context --release"
 
 [tasks."build:packages"]
 description = "Build the @timmo001/effect-context package"
@@ -45,7 +46,7 @@ run = [
 
 [tasks.test]
 description = "Run context tests"
-depends = ["install", "blood:test"]
+depends = ["install", "build", "blood:test"]
 run = "bun test"
 
 [tasks.lint]
@@ -77,14 +78,7 @@ depends = [
   "blood:check",
 ]
 
-# The experimental Blood port of `context`. Two `blood` processes can't use its store at once, so the
-# tasks that run it wait for each other.
-[tasks."blood:build"]
-description = "Build the Blood version of context to dist/context-blood"
-dir = "blood"
-wait_for = ["blood:check", "blood:test"]
-run = "blood build context.main -o ../dist/context-blood --release"
-
+# Two `blood` processes can't use its store at once, so the tasks that run it wait for each other.
 [tasks."blood:test"]
 description = "Run the Blood tests"
 dir = "blood"
@@ -98,11 +92,6 @@ run = [
   "blood check",
   "blood lint",
 ]
-
-[tasks."blood:compare"]
-description = "Compare the TypeScript and Blood output on each given directory"
-depends = ["build", "blood:build"]
-run = "bun blood/compare.ts"
 
 [tasks."docs:install"]
 description = "Install docs dependencies"

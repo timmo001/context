@@ -8,7 +8,6 @@
   },
   "scripts": {
     "dev": "bun run --watch src/index.ts",
-    "build": "bun build src/index.ts --compile --outfile dist/context",
     "build:packages": "bun run --cwd packages/effect-context build",
     "test": "bun test",
     "lint": "oxlint .",
