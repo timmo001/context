@@ -53,4 +53,6 @@ test "help and every completion script name every command and option" {
             for script in scripts { assert script.contains(option.name[2..option.name.len()]) }
         }
     }
+    // Quoted braces are never expanded, which breaks completion for the whole command in Zsh
+    assert scripts[2].contains("'(-h --help)'{-h,--help}'[")
 }

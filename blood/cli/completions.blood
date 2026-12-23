@@ -90,8 +90,9 @@ priv fn fish() -> str {
 priv fn zsh_option(option: OptionSpec) -> str {
     let description = "[${option.description.replace("]", "\\]")}]"
     let value = if option.value_name.is_empty() { "" } else { ":${option.value_name}:" }
-    if option.short.is_empty() { return "'${option.name}${description}${value}'" }
-    "'{${option.short},${option.name}}${description}${value}'"
+    if option.short.is_empty() { return quote("${option.name}${description}${value}") }
+    // The braces stay outside the quotes, so Zsh expands them into one entry for each name
+    "${quote("(${option.short} ${option.name})")}{${option.short},${option.name}}${quote("${description}${value}")}"
 }
 
 priv fn zsh() -> str {
@@ -111,14 +112,17 @@ priv fn zsh() -> str {
     line(mut out, "fi")
     line(mut out, "")
     line(mut out, r#"local command=${words[2]}"#)
+    line(mut out, "# _arguments counts from the command's own name")
+    line(mut out, "shift words")
+    line(mut out, "(( CURRENT-- ))")
     line(mut out, r#"case $command in"#)
     for command in all {
         line(mut out, "  ${command.name})")
-        line(mut out, "    _arguments -S \\")
-        for option in command.options { line(mut out, "      ${zsh_option(option)} \\") }
+        let specs: Vec<str> = []
+        for option in command.options { specs.push(zsh_option(option)) }
         for index in 0..command.arguments.len() {
             let name = command.arguments[index].name.clone()
-            let label = if command.arguments[index].description.is_empty() { name } else { command.arguments[index].description.clone() }
+            let label = if command.arguments[index].description.is_empty() { name } else { command.arguments[index].description.replace(":", "\\:") }
             let action = if command.arguments[index].files {
                 "_files"
             } else if command.arguments[index].choices.is_empty() {
@@ -126,9 +130,10 @@ priv fn zsh() -> str {
             } else {
                 "(${words(command.arguments[index].choices)})"
             }
-            line(mut out, "      '${index + 1}:${label}:${action}' \\")
+            specs.push(quote("${index + 1}:${label}:${action}"))
         }
-        line(mut out, "      '*::arg:->args'")
+        line(mut out, "    _arguments -S \\")
+        line(mut out, "      ${std.text.join(specs, " \\\n      ")}")
         line(mut out, "    ;;")
     }
     line(mut out, "esac")
