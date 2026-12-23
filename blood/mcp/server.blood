@@ -1,0 +1,150 @@
+/// `context mcp`: JSON-RPC over stdio, one message a line. Requests that run commands go beside
+/// the reading, so `ping` still answers and they can be cancelled.
+namespace context.mcp
+
+/// How often a running request is checked for cancellation.
+priv const WATCH_MS: i64 = 5
+priv const SIGNAL_CHECK_NS: u64 = 200_000_000
+
+/// The requests running, and those of them the client has cancelled.
+priv struct Requests {
+    running: std.BTreeSet<str>,
+    cancelled: std.BTreeSet<str>,
+}
+
+priv struct Shared {
+    requests: std.sync.Mutex<Requests>,
+    /// Held while a reply is written, so two never interleave.
+    output: std.sync.Mutex<u64>,
+    jobs: std.sync.Channel<Job>,
+    limits: Limits,
+    /// Set by a signal, or once the client stops reading: every request is then cancelled.
+    stopping: std.sync.Atomic<bool>,
+}
+
+/// Writes one reply. A client that has gone ends the server cleanly.
+priv fn send(shared: Shared, line: [u8]) needs { std.sys.Stdio } {
+    shared.output.with { mut _count =>
+        let sent = try std.sys.Stdio.write_out_or_broken_pipe(line)
+        match move sent {
+            .Ok(true) => {},
+            _ => shared.stopping.store(true, .SeqCst),
+        }
+    }
+}
+
+priv fn is_cancelled(shared: Shared, key: str) -> bool {
+    shared.stopping.load(.SeqCst) || shared.requests.with { requests => requests.cancelled.contains(key) }
+}
+
+/// Answers `job`, unless it is cancelled first.
+priv fn answer(shared: Shared, job: Job, finished: std.sync.Atomic<bool>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let line = run_job(job, shared.limits)
+    if !std.tasks.scope_cancelled() && !is_cancelled(shared, job.key) { send(shared, line.view_of()) }
+    finished.store(true, .SeqCst)
+    true
+}
+
+/// Ends, cancelling the job beside it, once the client asks.
+priv fn watch(shared: Shared, key: str, finished: std.sync.Atomic<bool>) -> bool needs { std.tasks.Tasks } {
+    while !finished.load(.SeqCst) && !is_cancelled(shared, key) {
+        let slept = try std.tasks.sleep(std.time.millis(WATCH_MS))
+        if slept.is_err() { break }
+    }
+    false
+}
+
+priv fn serve_job(shared: Shared) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    // Each task takes one of the jobs queued for them.
+    let .Ok(job) = shared.jobs.try_recv() else { return }
+    let finished = std.sync.Atomic.new(false)
+    let _ = race { answer(shared, job, finished), watch(shared, job.key, finished) }
+    shared.requests.with { mut requests =>
+        let _ = requests.running.remove(job.key)
+        let _ = requests.cancelled.remove(job.key)
+    }
+}
+
+/// Takes a signal if one has come, and says whether the server is stopping.
+priv fn stopping(shared: Shared, watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    let signal = try std.sys.Signals.try_recv(watcher)
+    if signal is .Ok(.Some(_)) { shared.stopping.store(true, .SeqCst) }
+    shared.stopping.load(.SeqCst)
+}
+
+/// Reads messages until the client closes stdin, and waits for the requests still running. A
+/// signal cancels them and ends the process with status 0, as it does the original.
+priv fn session(shared: Shared, watcher: std.sys.SignalWatcher) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let protocol: str = ""
+    let pending = std.bytes.Bytes.new()
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        loop {
+            if stopping(shared, watcher) { break }
+            let scanned = pending.len()
+            // Only this thread reads stdin and the signals, so it waits for one a while at a time.
+            let read = try std.sys.read_fd_within(0, "context mcp", mut pending, SIGNAL_CHECK_NS, false)
+            let count: u64 = match move read {
+                .Ok(found) => found,
+                .Err(error) => {
+                    if error.kind == .TimedOut { continue }
+                    0
+                },
+            }
+            if count == 0 { break }
+            let start: u64 = 0
+            for at in scanned..pending.len() {
+                if pending.view_of()[at] != '\n' { continue }
+                let action = receive(pending.view_of()[start..at], mut protocol)
+                start = at + 1
+                match move action {
+                    .Ignore => {},
+                    .Reply { line } => send(shared, line.view_of()),
+                    .Cancel { key } => shared.requests.with { mut requests =>
+                        if requests.running.contains(key) {
+                            let _ = requests.cancelled.insert(key.clone())
+                        }
+                    },
+                    .Run { job } => {
+                        shared.requests.with { mut requests =>
+                            let _ = requests.running.insert(job.key.clone())
+                        }
+                        let _ = shared.jobs.try_send(move job)
+                        tasks.push_linear(fork { serve_job(shared) })
+                    },
+                }
+            }
+            if start > 0 {
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(pending.view_of()[start..pending.len()])
+                pending = rest
+            }
+        }
+        while (shared.requests.with { requests => !requests.running.is_empty() }) {
+            let _ = stopping(shared, watcher)
+            std.sys.Clock.sleep(std.time.millis(WATCH_MS))
+        }
+        tasks.drain_with { move task => std.tasks.Task.join_ok(move task) }
+    }
+    std.sys.Process.exit(0)
+}
+
+/// Runs the server until the client disconnects.
+pub fn serve() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    // Opened before any thread starts, so every one of them leaves the signals to it.
+    let watcher = std.sys.Signals.open([.Int, .Term])?
+    std.sys.Process.ignore_sigpipe()
+    let shared = Shared {
+        requests: std.sync.Mutex.new(Requests { running: std.BTreeSet.new<str>(), cancelled: std.BTreeSet.new<str>() }),
+        output: std.sync.Mutex.new(0),
+        jobs: std.sync.Channel.new<Job>(0),
+        limits: limits_from_env(),
+        stopping: std.sync.Atomic.new(false),
+    }
+    session(shared, watcher)
+    let Shared { requests, output, jobs, limits: _, stopping: _ } = move shared
+    let _ = std.sync.Mutex.into_inner(move requests)
+    let _ = std.sync.Mutex.into_inner(move output)
+    std.sync.Channel.release(move jobs)
+    watcher.close()?
+}

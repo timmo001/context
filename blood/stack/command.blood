@@ -3,16 +3,22 @@ namespace context.stack
 
 priv const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000
 
+/// How long each `git` the scan runs may take, from the environment.
+pub fn timeout_from_env() -> u64 needs { std.sys.Env } {
+    context.lib.env_non_negative_int("CONTEXT_COMMAND_TIMEOUT_MS", DEFAULT_COMMAND_TIMEOUT_MS)
+}
+
+/// The stack under `dir`, resolved against `cwd`; an empty `dir` is `cwd` itself.
+pub fn detect_at(cwd: str, dir: str, timeout_ms: u64) -> Snapshot needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let root = if dir.is_empty() { cwd.clone() } else { context.lib.resolve_path(cwd, dir) }
+    detect(Options { root, timeout_ms })
+}
+
 /// What `context stack` writes to stdout.
 pub fn run_stack(args: context.cli.ParsedArgs) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let timeout_ms = context.lib.env_non_negative_int("CONTEXT_COMMAND_TIMEOUT_MS", DEFAULT_COMMAND_TIMEOUT_MS)
     let cwd = std.sys.Fs.resolve(".")?
-    let root = if args.positionals.len() > 0 && !args.positionals[0].is_empty() {
-        context.lib.resolve_path(cwd, args.positionals[0])
-    } else {
-        cwd
-    }
-    let data = detect(Options { root, timeout_ms })
+    let dir: str = if args.positionals.len() > 0 { args.positionals[0].clone() } else { "" }
+    let data = detect_at(cwd, dir, timeout_from_env())
 
     if context.cli.has_option(args, "--json") {
         let out = render_json(data)

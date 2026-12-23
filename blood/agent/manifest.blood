@@ -1,0 +1,100 @@
+/// What `context agent tools --json` prints: the original's manifest, written out. The tools need
+/// only git, so they're always available.
+namespace context.agent
+
+pub const MANIFEST: str = r#"{
+  "available": true,
+  "tools": [
+    {
+      "name": "git",
+      "argv": [
+        "agent",
+        "call",
+        "git"
+      ],
+      "description": "Branch context for the current repository: branch and base, HEAD, ahead/behind, pull request, working-tree status, branch work scope and recent commits.",
+      "access": "read",
+      "alwaysAsk": false,
+      "pinned": true,
+      "timeoutMillis": 120000,
+      "json": true,
+      "stdin": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "comments": {
+            "type": "boolean",
+            "description": "Include pull request conversation comments"
+          },
+          "reviews": {
+            "type": "boolean",
+            "description": "Include individual pull request reviews"
+          },
+          "labels": {
+            "type": "boolean",
+            "description": "Include pull request labels"
+          },
+          "checks": {
+            "type": "boolean",
+            "description": "Include CI check runs (makes a second gh call)"
+          },
+          "noDescription": {
+            "type": "boolean",
+            "description": "Omit the pull request description"
+          },
+          "noPr": {
+            "type": "boolean",
+            "description": "Omit the pull request block entirely"
+          },
+          "remotes": {
+            "type": "boolean",
+            "description": "Include remote fetch and push URLs in branch metadata"
+          },
+          "noBranchMetadata": {
+            "type": "boolean",
+            "description": "Omit the branch metadata block"
+          },
+          "noStatus": {
+            "type": "boolean",
+            "description": "Omit the working-tree status block"
+          },
+          "noWorkScope": {
+            "type": "boolean",
+            "description": "Omit the branch work-scope block"
+          },
+          "since": {
+            "type": "string",
+            "description": "Show recent commits since this date or relative duration, such as 2 days ago"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    {
+      "name": "stack",
+      "argv": [
+        "agent",
+        "call",
+        "stack"
+      ],
+      "description": "Deterministic tech-stack summary for a directory: languages, ecosystems, tooling and frameworks.",
+      "access": "read",
+      "alwaysAsk": false,
+      "pinned": false,
+      "timeoutMillis": 120000,
+      "json": true,
+      "stdin": true,
+      "input": {
+        "type": "object",
+        "properties": {
+          "dir": {
+            "type": "string",
+            "description": "Directory to inspect, relative to the current directory (default: the current directory)"
+          }
+        },
+        "additionalProperties": false
+      }
+    }
+  ]
+}
+"#

@@ -1,4 +1,4 @@
-/// The `context` command. `agent` and `mcp` stay in the TypeScript version.
+/// The `context` command.
 namespace context
 
 priv fn fail_with(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
@@ -19,11 +19,38 @@ priv fn write(command: str, out: [u8]) -> u8 needs { std.sys.Env, std.sys.Stdio 
     }
 }
 
-priv fn not_ported(command: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    fail_with("context $command: not in the Blood version yet; use the TypeScript context.")
+priv fn run_agent(parsed: context.cli.ParsedArgs) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let count = parsed.positionals.len()
+    if count == 1 && parsed.positionals[0] == "tools" { return write("agent", context.agent.MANIFEST) }
+    if count != 2 || parsed.positionals[0] != "call" { return usage_error("context agent: use 'agent tools' or 'agent call <tool>'") }
+    let input = std.bytes.Bytes.new()
+    loop {
+        let read = try std.sys.Stdio.read_in(mut input)
+        match move read {
+            .Ok(found) => if found == 0 { break },
+            .Err(error) => return fail_with("context agent: ${error.kind}"),
+        }
+    }
+    let text = context.lib.decode_utf8(input.view_of())
+    let ran = try context.agent.call(parsed.positionals[1], text)
+    match move ran {
+        .Err(error) => fail_with(error.message),
+        .Ok(out) => {
+            out.push_byte('\n')
+            write("agent", out.view_of())
+        },
+    }
 }
 
-priv fn run_command(parsed: context.cli.ParsedArgs) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn run_mcp() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let served = try context.mcp.serve()
+    match move served {
+        .Ok(()) => 0,
+        .Err(error) => fail_with("context mcp: ${error.kind}"),
+    }
+}
+
+priv fn run_command(parsed: context.cli.ParsedArgs) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let command = parsed.command.clone()
     if command.is_empty() || context.cli.has_option(parsed, "--help") {
         return write(command, context.cli.render_help(command))
@@ -50,16 +77,11 @@ priv fn run_command(parsed: context.cli.ParsedArgs) -> u8 needs { std.sys.Clock,
         let name = if parsed.positionals.is_empty() { "" } else { parsed.positionals[0].clone() }
         return write(command, context.cli.render_help(name))
     }
-    if command == "agent" {
-        let count = parsed.positionals.len()
-        let lists = count == 1 && parsed.positionals[0] == "tools"
-        let calls = count == 2 && parsed.positionals[0] == "call"
-        if !lists && !calls { return usage_error("context agent: use 'agent tools' or 'agent call <tool>'") }
-    }
-    not_ported(command)
+    if command == "agent" { return run_agent(parsed) }
+    run_mcp()
 }
 
-priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn run() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let parsed = try context.cli.parse_args(std.os.args())
     match move parsed {
         .Err(error) => usage_error(error.message),
@@ -68,5 +90,7 @@ priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
 }
 
 fn main() -> u8 {
-    provide { std.sys.Host } { run() }
+    provide { std.sys.Host } {
+        provide { std.os.Libc, std.sys.Signals.Live, std.tasks.PoolTasks } { run() }
+    }
 }

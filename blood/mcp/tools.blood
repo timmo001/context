@@ -1,0 +1,225 @@
+/// The tools and resources: what each reads from its arguments and answers. Mirrors
+/// `mcp/tools/context.ts` and `mcp/resources/context.ts`.
+namespace context.mcp
+
+/// The command limits from the environment, read once before any request.
+@derive(Copy)
+priv struct Limits {
+    timeout_ms: u64,
+    max_bytes: u64,
+    scan_ms: u64,
+}
+
+priv fn limits_from_env() -> Limits needs { std.sys.Env } {
+    let git = context.git.runner_from_env("")
+    Limits { timeout_ms: git.timeout_ms, max_bytes: git.max_bytes, scan_ms: context.stack.timeout_from_env() }
+}
+
+priv fn runner(limits: Limits) -> context.git.Runner {
+    context.git.Runner { cwd: "", max_bytes: limits.max_bytes, timeout_ms: limits.timeout_ms }
+}
+
+/// What a tool or resource answered, or why it couldn't.
+priv struct Answer {
+    failed: bool = false,
+    text: std.bytes.Bytes,
+    /// The structured result's JSON, empty when the tool has none.
+    structured: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+priv fn plain(value: str) -> Answer {
+    let text = std.bytes.Bytes.new()
+    text.push_str(value)
+    Answer { text }
+}
+
+priv fn refused(message: str) -> Answer {
+    let answer = plain(message)
+    answer.failed = true
+    answer
+}
+
+/// Why the first argument that doesn't fit its type is refused. `null` fits none.
+priv fn misfit(members: Vec<context.lib.Member>, switches: Vec<str>, texts: Vec<str>) -> Option<str> {
+    for name in switches {
+        if context.lib.json_member(members, name) is .Some(value) {
+            if !context.lib.same(value.view_of(), "true") && !context.lib.same(value.view_of(), "false") {
+                return .Some("Expected boolean | undefined\n  at [\"$name\"]")
+            }
+        }
+    }
+    for name in texts {
+        if context.lib.json_member(members, name) is .Some(value) {
+            if value[0] != '"' { return .Some("Expected string | undefined\n  at [\"$name\"]") }
+        }
+    }
+    .None
+}
+
+priv fn flag_or(members: Vec<context.lib.Member>, name: str, fallback: bool) -> bool {
+    match context.lib.json_member(members, name) {
+        .Some(value) => context.lib.same(value.view_of(), "true"),
+        .None => fallback,
+    }
+}
+
+priv fn argument(members: Vec<context.lib.Member>, name: str) -> Option<Vec<u8>> {
+    match context.lib.json_member(members, name) {
+        .Some(value) => context.lib.json_text(value.view_of()),
+        .None => .None,
+    }
+}
+
+priv fn git_context(members: Vec<context.lib.Member>, limits: Limits) -> Answer needs { std.sys.Clock, std.sys.Process } {
+    if misfit(members, ["diff", "branchDiff", "comments", "reviews", "labels", "checks", "description", "pullRequest", "remotes"], ["since"]) is .Some(why) {
+        return refused(why)
+    }
+    let options = context.git.default_options()
+    options.diff = flag_or(members, "diff", false)
+    options.branch_diff = flag_or(members, "branchDiff", false)
+    options.comments = flag_or(members, "comments", false)
+    options.reviews = flag_or(members, "reviews", false)
+    options.labels = flag_or(members, "labels", false)
+    options.checks = flag_or(members, "checks", false)
+    options.description = flag_or(members, "description", true)
+    options.pull_request = flag_or(members, "pullRequest", true)
+    options.remote_details = flag_or(members, "remotes", false)
+    if argument(members, "since") is .Some(since) {
+        let parsed = try context.cli.parse_since(context.lib.well_formed(since.view_of()))
+        match move parsed {
+            .Ok(from) => options.since = .Some(from),
+            .Err(error) => return refused(error.message),
+        }
+    }
+    let built = try context.git.build_context(runner(limits), options)
+    match move built {
+        .Err(error) => refused(error.message),
+        .Ok(data) => {
+            let text = context.git.render_text(data, context.lib.Styler { colour: false })
+            let structured = context.git.render_json(data)
+            Answer { text, structured }
+        },
+    }
+}
+
+priv fn stack_context(members: Vec<context.lib.Member>, limits: Limits) -> Answer needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if misfit(members, [], ["dir"]) is .Some(why) { return refused(why) }
+    let dir: str = match argument(members, "dir") {
+        .Some(found) => context.lib.well_formed(found.view_of()),
+        .None => "",
+    }
+    let cwd = try std.sys.Fs.resolve(".")
+    match move cwd {
+        .Err(error) => refused("context stack: ${error.kind}"),
+        .Ok(found) => {
+            let data = context.stack.detect_at(found, dir, limits.scan_ms)
+            let text = context.stack.render_text(data, context.lib.Styler { colour: false })
+            let structured = context.stack.render_json(data)
+            Answer { text, structured }
+        },
+    }
+}
+
+priv fn command_names() -> Vec<str> {
+    let names: Vec<str> = []
+    for command in context.cli.commands() { names.push(command.name.clone()) }
+    names.sort()
+    names
+}
+
+/// The help `renderHelp` prints: the overview without a name, and `help`'s own for an unknown one.
+priv fn help_text(name: [u8]) -> str {
+    let known = name.is_empty()
+    let found: str = ""
+    for command in command_names() {
+        if context.lib.same(command, name) {
+            known = true
+            found = command.clone()
+        }
+    }
+    let help = context.cli.render_help(if known { found } else { "help" })
+    help[0..help.len() - 1].clone()
+}
+
+priv fn command_help(members: Vec<context.lib.Member>) -> Answer {
+    if misfit(members, [], ["name"]) is .Some(why) { return refused(why) }
+    let name: Vec<u8> = match argument(members, "name") {
+        .Some(found) => found,
+        .None => [],
+    }
+    plain(help_text(name.view_of()))
+}
+
+priv fn hex_digit(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+/// Percent-decoding that refuses a broken escape or bytes that aren't UTF-8.
+priv fn percent_decode(s: [u8]) -> Option<str> {
+    let out: Vec<u8> = []
+    loop (i: u64 = 0) {
+        if i >= s.len() { break }
+        if s[i] != '%' {
+            out.push(s[i])
+            continue(i + 1)
+        }
+        if i + 2 >= s.len() { return .None }
+        let (.Some(high), .Some(low)) = (hex_digit(s[i + 1]), hex_digit(s[i + 2])) else { return .None }
+        out.push(high * 16 + low)
+        continue(i + 3)
+    }
+    let read = try std.text.from_utf8_slice(out.view_of())
+    match move read {
+        .Ok(text) => .Some(text),
+        .Err(_) => .None,
+    }
+}
+
+/// The name in `context://command/{name}`, matched as the original's router does: a query or
+/// fragment is dropped, repeated and trailing slashes don't count, and the name is at most 100
+/// characters.
+priv fn command_in(uri: [u8]) -> Option<str> {
+    let path = std.bytes.Bytes.new()
+    path.push_byte('/')
+    let slash = true
+    for b in uri {
+        if b == '?' || b == '#' || b == ';' { break }
+        if !(slash && b == '/') { path.push_byte(b) }
+        slash = b == '/'
+    }
+    let full = path.view_of()
+    let prefix: str = "/context:/command/"
+    if full.len() <= prefix.len() || !context.lib.same(full[0..prefix.len()], prefix) { return .None }
+    let end = if full[full.len() - 1] == '/' { full.len() - 1 } else { full.len() }
+    if end <= prefix.len() { return .None }
+    let name = full[prefix.len()..end]
+    for b in name {
+        if b == '/' { return .None }
+    }
+    let .Some(decoded) = percent_decode(name) else { return .None }
+    if context.git.utf16_len(decoded) > 100 { return .None }
+    .Some(decoded)
+}
+
+priv fn known_resource(uri: [u8]) -> bool {
+    context.lib.same(uri, "context://git") || context.lib.same(uri, "context://stack") || command_in(uri).is_some()
+}
+
+priv fn resource(uri: [u8], limits: Limits) -> Answer needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    if context.lib.same(uri, "context://git") {
+        let built = try context.git.build_context(runner(limits), context.git.default_options())
+        return match move built {
+            .Err(error) => refused(error.message),
+            .Ok(data) => Answer { text: context.git.render_text(data, context.lib.Styler { colour: false }) },
+        }
+    }
+    if context.lib.same(uri, "context://stack") {
+        let answer = stack_context([], limits)
+        return Answer { failed: answer.failed, text: answer.text.clone() }
+    }
+    let name: str = command_in(uri) ?? ""
+    plain(help_text(name))
+}

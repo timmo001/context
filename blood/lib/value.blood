@@ -1,0 +1,82 @@
+/// Reading a JSON value one member at a time, as `JSON.parse` would build it.
+namespace context.lib
+
+/// One member of an object: its decoded key and the text of its value.
+pub struct Member {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+/// Whether `s` is one JSON value and nothing else.
+pub fn json_valid(s: [u8]) -> bool {
+    let at = json_space(s, 0)
+    let finite = true
+    let read = try { json_skip(s, mut at, mut finite)? }
+    read.is_ok() && json_space(s, at) == s.len()
+}
+
+/// The members of the object `s`, in the order their keys first appear, the last value of a
+/// repeated key winning.
+pub fn json_members(s: [u8]) -> Vec<Member> fails { BadJson } {
+    let members: Vec<Member> = []
+    let seen = std.BTreeMap.new<Vec<u8>, u64>()
+    let at = json_space(s, 0)
+    json_expect(s, mut at, '{')?
+    if json_take(s, mut at, '}') { return members }
+    loop {
+        let key = json_string(s, mut at)?
+        json_expect(s, mut at, ':')?
+        let from = at
+        let finite = true
+        json_skip(s, mut at, mut finite)?
+        let value = trim(s[from..at]).to_vec()
+        match seen.get_cloned(key) {
+            .Some(index) => members[index].value = value,
+            .None => {
+                seen.insert(key.clone(), members.len())
+                members.push(Member { key, value })
+            },
+        }
+        if !json_take(s, mut at, ',') { break }
+    }
+    json_expect(s, mut at, '}')?
+    members
+}
+
+/// The members of `s`, or none when it isn't an object.
+pub fn json_object(s: [u8]) -> Option<Vec<Member>> {
+    let read = try { json_members(s)? }
+    match move read {
+        .Ok(members) => .Some(members),
+        .Err(_) => .None,
+    }
+}
+
+/// The value of `name` in `members`.
+pub fn json_member(members: Vec<Member>, name: str) -> Option<Vec<u8>> {
+    for member in members {
+        if same(member.key.view_of(), name) { return .Some(member.value.clone()) }
+    }
+    .None
+}
+
+/// The string `value` holds (WTF-8), or none when it isn't a string.
+pub fn json_text(value: [u8]) -> Option<Vec<u8>> {
+    let at: u64 = 0
+    let read = try { json_string(value, mut at)? }
+    match move read {
+        .Ok(text) => .Some(text),
+        .Err(_) => .None,
+    }
+}
+
+/// Whether two runs of bytes are the same; a `str` passes as either.
+pub fn same(a: [u8], b: [u8]) -> bool { a == b }
+
+/// WTF-8 text as Node passes it on: each lone surrogate becomes U+FFFD.
+pub fn well_formed(text: [u8]) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(text)
+    replace_surrogates(mut bytes)
+    decode_utf8(bytes.view_of())
+}

@@ -1,0 +1,48 @@
+/// The behaviour of `test/mcp/context.test.ts`.
+namespace context.mcp
+
+/// The reply to one request, after `initialize` has settled the newest protocol.
+priv fn ask(method: str, params: str) -> str {
+    let protocol: str = "2025-11-25"
+    let line = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":$params}"
+    match move receive(std.bytes.of_str(line), mut protocol) {
+        .Reply { line: reply } => std.text.from_utf8_lossy(reply.view_of()),
+        _ => "",
+    }
+}
+
+priv fn count(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+test "a since value that isn't one is refused like the CLI" {
+    provide { std.sys.Host } {
+        let since = context.lib.json_object(std.bytes.of_str("{\"since\":\"not-a-date\"}")) ?? []
+        let answer = git_context(since, limits_from_env())
+        assert answer.failed
+        assert std.text.from_utf8_lossy(answer.text.view_of()).contains("Unknown --since value")
+    }
+}
+
+test "only Git context is marked open-world" {
+    let listed = ask("tools/list", "{}")
+    assert count(listed, "\"openWorldHint\":true") == 1
+    assert count(listed, "\"openWorldHint\":false") == 2
+    assert count(listed, "\"readOnlyHint\":true") == 3
+    assert count(listed, "\"destructiveHint\":false") == 3
+    assert count(listed, "\"idempotentHint\":true") == 3
+    assert listed.split("\"name\":\"stack_context\"")[0].contains("\"openWorldHint\":true")
+}
+
+test "the documented tools and resources are listed" {
+    let listed = ask("tools/list", "{}")
+    let parts = listed.split("\"name\":\"")
+    assert parts.len() == 4
+    assert parts[1].starts_with("git_context\"") && parts[1].contains("\"outputSchema\":{")
+    assert parts[2].starts_with("stack_context\"") && parts[2].contains("\"outputSchema\":{")
+    assert parts[3].starts_with("command_help\"") && !parts[3].contains("\"outputSchema\"")
+    let resources = ask("resources/list", "{}")
+    assert count(resources, "\"uri\":") == 2
+    assert resources.contains("\"uri\":\"context://git\"") && resources.contains("\"uri\":\"context://stack\"")
+    let templates = ask("resources/templates/list", "{}")
+    assert count(templates, "\"uriTemplate\":") == 1
+    assert templates.contains("\"uriTemplate\":\"context://command/{name}\"")
+}

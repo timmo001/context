@@ -1,0 +1,425 @@
+/// The MCP messages: which are refused, how, and what each method answers. It follows Effect's
+/// `McpServer`, which the original runs.
+namespace context.mcp
+
+/// The only place the Blood version states the package's version.
+priv const VERSION: str = "1.2.2"
+priv const LATEST_PROTOCOL: str = "2025-11-25"
+
+priv const PARSE_ERROR: i64 = -32700
+priv const INVALID_REQUEST: i64 = -32600
+priv const METHOD_NOT_FOUND: i64 = -32601
+priv const INVALID_PARAMS: i64 = -32602
+priv const INTERNAL_ERROR: i64 = -32603
+priv const RESOURCE_NOT_FOUND: i64 = -32002
+
+/// What to do with one line from the client.
+priv enum Action {
+    Ignore,
+    /// Answer at once.
+    Reply { line: std.bytes.Bytes },
+    /// Run `job` beside the reading, so it can be cancelled.
+    Run { job: Job },
+    Cancel { key: str },
+}
+
+/// A request that runs commands or reads files.
+priv struct Job {
+    key: str,
+    id: str,
+    /// The tool's name, empty for a resource read.
+    tool: str,
+    arguments: Vec<u8>,
+    uri: Vec<u8>,
+    protocol: str,
+}
+
+priv fn open_reply(id: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":")
+    out.push_str(id)
+    out
+}
+
+priv fn result_line(id: str, result: [u8]) -> std.bytes.Bytes {
+    let out = open_reply(id)
+    out.push_str(",\"result\":")
+    out.push_bytes(result)
+    out.push_str("}\n")
+    out
+}
+
+priv fn error_line(id: str, code: i64, message: [u8]) -> std.bytes.Bytes {
+    let out = open_reply(id)
+    out.push_str(",\"error\":{\"code\":")
+    out.push_i64(code)
+    out.push_str(",\"message\":")
+    context.lib.push_json_string(mut out, message)
+    out.push_str("}}\n")
+    out
+}
+
+priv fn done(id: str, result: str) -> Action { .Reply { line: result_line(id, result) } }
+
+priv fn failed(id: str, code: i64, message: str) -> Action { .Reply { line: error_line(id, code, message) } }
+
+priv fn invalid_params(id: str) -> Action { failed(id, INVALID_PARAMS, "Invalid method parameters") }
+
+priv fn modern(protocol: str) -> bool { protocol == "2025-11-25" || protocol == "2025-06-18" }
+
+priv fn supported(protocol: str) -> bool { modern(protocol) || protocol == "2025-03-26" || protocol == "2024-11-05" }
+
+// What the parameter schemas ask of a value, `null` never standing in for one left out.
+
+priv fn is_text(value: Vec<u8>) -> bool { value[0] == '"' }
+
+priv fn is_object(value: Vec<u8>) -> bool { value[0] == '{' }
+
+priv fn is_flag(value: Vec<u8>) -> bool { context.lib.same(value.view_of(), "true") || context.lib.same(value.view_of(), "false") }
+
+priv fn is_token(value: Vec<u8>) -> bool { value[0] == '"' || value[0] == '-' || (value[0] >= '0' && value[0] <= '9') }
+
+priv fn members_of(value: Vec<u8>) -> Vec<context.lib.Member> { context.lib.json_object(value.view_of()) ?? [] }
+
+priv fn text_of(members: Vec<context.lib.Member>, name: str) -> Option<Vec<u8>> {
+    match context.lib.json_member(members, name) {
+        .Some(value) => context.lib.json_text(value.view_of()),
+        .None => .None,
+    }
+}
+
+/// Each of `names` is left out or passes `fits`.
+priv fn optional(members: Vec<context.lib.Member>, names: Vec<str>, fits: fn(Vec<u8>) -> bool) -> bool {
+    for name in names {
+        if context.lib.json_member(members, name) is .Some(value) {
+            if !fits(value) { return false }
+        }
+    }
+    true
+}
+
+priv fn required(members: Vec<context.lib.Member>, names: Vec<str>, fits: fn(Vec<u8>) -> bool) -> bool {
+    for name in names {
+        let .Some(value) = context.lib.json_member(members, name) else { return false }
+        if !fits(value) { return false }
+    }
+    true
+}
+
+priv fn every_value(value: Vec<u8>, fits: fn(Vec<u8>) -> bool) -> bool {
+    if !is_object(value) { return false }
+    for member in members_of(value) {
+        if !fits(member.value) { return false }
+    }
+    true
+}
+
+priv fn every_item(value: Vec<u8>, fits: fn(Vec<u8>) -> bool) -> bool {
+    if value[0] != '[' { return false }
+    let at: u64 = 0
+    let s = value.view_of()
+    let read = try {
+        context.lib.json_expect(s, mut at, '[')?
+        if !context.lib.json_take(s, mut at, ']') {
+            loop {
+                let from = at
+                let finite = true
+                context.lib.json_skip(s, mut at, mut finite)?
+                if !fits(context.lib.trim(s[from..at]).to_vec()) { return false }
+                if !context.lib.json_take(s, mut at, ',') { break }
+            }
+        }
+    }
+    read.is_ok()
+}
+
+priv fn is_icon(value: Vec<u8>) -> bool {
+    if !is_object(value) { return false }
+    let icon = members_of(value)
+    if !required(icon, ["src"], is_text) || !optional(icon, ["mimeType"], is_text) { return false }
+    if context.lib.json_member(icon, "sizes") is .Some(sizes) {
+        if !every_item(sizes, is_text) { return false }
+    }
+    if context.lib.json_member(icon, "theme") is .Some(theme) {
+        if !context.lib.same(theme.view_of(), "\"light\"") && !context.lib.same(theme.view_of(), "\"dark\"") { return false }
+    }
+    true
+}
+
+priv fn client_info_fits(value: Vec<u8>) -> bool {
+    if !is_object(value) { return false }
+    let info = members_of(value)
+    if !required(info, ["name", "version"], is_text) || !optional(info, ["title", "description", "websiteUrl"], is_text) { return false }
+    if context.lib.json_member(info, "icons") is .Some(icons) {
+        if !every_item(icons, is_icon) { return false }
+    }
+    true
+}
+
+priv fn capability_fits(capabilities: Vec<context.lib.Member>, name: str, flags: Vec<str>, objects: Vec<str>) -> bool {
+    let .Some(value) = context.lib.json_member(capabilities, name) else { return true }
+    if !is_object(value) { return false }
+    let inner = members_of(value)
+    optional(inner, flags, is_flag) && optional(inner, objects, is_object)
+}
+
+priv fn capabilities_fit(value: Vec<u8>) -> bool {
+    if !is_object(value) { return false }
+    let capabilities = members_of(value)
+    if context.lib.json_member(capabilities, "experimental") is .Some(experimental) {
+        if !every_value(experimental, is_object) { return false }
+    }
+    optional(capabilities, ["extensions"], is_object)
+        && capability_fits(capabilities, "roots", ["listChanged"], [])
+        && capability_fits(capabilities, "sampling", [], ["context", "tools"])
+        && capability_fits(capabilities, "elicitation", [], ["form", "url"])
+}
+
+priv fn meta_fits(params: Vec<context.lib.Member>) -> bool {
+    let .Some(meta) = context.lib.json_member(params, "_meta") else { return true }
+    is_object(meta) && optional(members_of(meta), ["progressToken"], is_token)
+}
+
+priv fn takes_no_params(method: str) -> bool {
+    method == "ping" || method == "tools/list" || method == "resources/list" || method == "resources/templates/list" || method == "prompts/list"
+}
+
+priv fn known_method(method: str) -> bool {
+    takes_no_params(method)
+        || method == "initialize"
+        || method == "tools/call"
+        || method == "resources/read"
+        || method == "resources/subscribe"
+        || method == "resources/unsubscribe"
+        || method == "prompts/get"
+        || method == "completion/complete"
+        || method == "logging/setLevel"
+}
+
+priv fn reference_fits(value: Vec<u8>) -> bool {
+    let reference = members_of(value)
+    let .Some(kind) = text_of(reference, "type") else { return false }
+    if context.lib.same(kind.view_of(), "ref/resource") { return required(reference, ["uri"], is_text) }
+    context.lib.same(kind.view_of(), "ref/prompt") && required(reference, ["name"], is_text) && optional(reference, ["title"], is_text)
+}
+
+priv fn argument_fits(value: Vec<u8>) -> bool { is_object(value) && required(members_of(value), ["name", "value"], is_text) }
+
+priv fn context_fits(value: Vec<u8>) -> bool {
+    if !is_object(value) { return false }
+    let .Some(arguments) = context.lib.json_member(members_of(value), "arguments") else { return true }
+    every_value(arguments, is_text)
+}
+
+priv fn level_fits(value: Vec<u8>) -> bool {
+    for level in ["debug", "info", "notice", "warning", "error", "critical", "alert", "emergency"] {
+        if context.lib.same(value.view_of(), "\"$level\"") { return true }
+    }
+    false
+}
+
+priv fn params_fit(method: str, params: Vec<context.lib.Member>) -> bool {
+    if !meta_fits(params) { return false }
+    if method == "initialize" {
+        return required(params, ["protocolVersion"], is_text) && required(params, ["capabilities"], capabilities_fit) && required(params, ["clientInfo"], client_info_fits)
+    }
+    if method == "tools/call" { return required(params, ["name"], is_text) && optional(params, ["arguments"], is_object) }
+    if method == "resources/read" || method == "resources/subscribe" || method == "resources/unsubscribe" { return required(params, ["uri"], is_text) }
+    if method == "prompts/get" {
+        if !required(params, ["name"], is_text) { return false }
+        let .Some(arguments) = context.lib.json_member(params, "arguments") else { return true }
+        return every_value(arguments, is_text)
+    }
+    if method == "completion/complete" {
+        return required(params, ["ref"], reference_fits) && required(params, ["argument"], argument_fits) && optional(params, ["context"], context_fits)
+    }
+    if method == "logging/setLevel" { return required(params, ["level"], level_fits) }
+    optional(params, ["cursor"], is_text)
+}
+
+priv fn initialize(id: str, params: Vec<context.lib.Member>, mut protocol: str) -> Action {
+    // A second `initialize` answers with the version the first one settled.
+    if protocol.is_empty() {
+        let asked: str = context.lib.well_formed((text_of(params, "protocolVersion") ?? []).view_of())
+        protocol = if supported(asked) { asked } else { LATEST_PROTOCOL }
+    }
+    let completions = if protocol == "2024-11-05" { "" } else { ",\"completions\":{}" }
+    done(id, "{\"protocolVersion\":\"$protocol\",\"capabilities\":{\"logging\":{},\"resources\":{\"subscribe\":true,\"listChanged\":true},\"tools\":{\"listChanged\":true}$completions},\"serverInfo\":{\"name\":\"context\",\"version\":\"$VERSION\"}}")
+}
+
+priv fn tool_list(protocol: str) -> str {
+    let entries: Vec<str> = []
+    for tool in tools() {
+        let input: str = if modern(protocol) { tool.input.clone() } else { tool.input.replace(",\"additionalProperties\":true}", "}") }
+        let output: str = if modern(protocol) && !tool.output.is_empty() { ",\"outputSchema\":${tool.output}" } else { "" }
+        let annotations: str = if protocol == "2024-11-05" { "" } else { ",\"annotations\":${tool.annotations}" }
+        let name = json_string_of(tool.name)
+        let description = json_string_of(tool.description)
+        entries.push("{\"name\":$name,\"description\":$description,\"inputSchema\":$input$output$annotations}")
+    }
+    let joined = std.text.join(entries, ",")
+    "{\"tools\":[$joined]}"
+}
+
+priv fn json_string_of(value: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    context.lib.push_json_string(mut out, value)
+    context.lib.decode_utf8(out.view_of())
+}
+
+priv fn complete(id: str, params: Vec<context.lib.Member>) -> Action {
+    let reference = members_of(context.lib.json_member(params, "ref") ?? [])
+    let argument = members_of(context.lib.json_member(params, "argument") ?? [])
+    let uri: Vec<u8> = text_of(reference, "uri") ?? []
+    let name: Vec<u8> = text_of(argument, "name") ?? []
+    if !context.lib.same(uri.view_of(), "context://command/{name}") || !context.lib.same(name.view_of(), "name") {
+        return failed(id, INVALID_PARAMS, "Unknown completion reference or argument")
+    }
+    let typed: Vec<u8> = text_of(argument, "value") ?? []
+    let values: Vec<str> = []
+    for command in command_names() {
+        let bytes: str = command.clone()
+        if typed.len() <= bytes.len() && context.lib.same(bytes[0..typed.len()], typed.view_of()) { values.push(json_string_of(bytes)) }
+    }
+    let joined = std.text.join(values, ",")
+    let total = values.len()
+    done(id, "{\"completion\":{\"values\":[$joined],\"total\":$total,\"hasMore\":false}}")
+}
+
+priv fn dispatch(method: str, id: str, key: str, params: Vec<context.lib.Member>, mut protocol: str) -> Action {
+    if method == "initialize" { return initialize(id, params, mut protocol) }
+    if method == "ping" { return done(id, "{}") }
+    if protocol.is_empty() { return failed(id, INTERNAL_ERROR, "Internal error") }
+    if method == "tools/list" || method == "resources/list" || method == "resources/templates/list" || method == "prompts/list" {
+        if context.lib.json_member(params, "cursor").is_some() { return failed(id, INVALID_PARAMS, "Unknown cursor") }
+        if method == "tools/list" { return done(id, tool_list(protocol)) }
+        if method == "resources/list" { return done(id, "{\"resources\":$RESOURCES}") }
+        if method == "resources/templates/list" { return done(id, "{\"resourceTemplates\":$RESOURCE_TEMPLATES}") }
+        return done(id, "{\"prompts\":[]}")
+    }
+    if method == "tools/call" {
+        let tool = context.lib.decode_utf8((text_of(params, "name") ?? []).view_of())
+        if tool != "git_context" && tool != "stack_context" && tool != "command_help" {
+            return failed(id, INVALID_PARAMS, "Tool '$tool' not found")
+        }
+        let arguments: Vec<u8> = context.lib.json_member(params, "arguments") ?? std.bytes.of_str("{}")
+        return .Run { job: Job { key: key.clone(), id: id.clone(), tool, arguments, uri: [], protocol: protocol.clone() } }
+    }
+    if method == "resources/read" {
+        let uri: Vec<u8> = text_of(params, "uri") ?? []
+        if !known_resource(uri.view_of()) {
+            let message = std.bytes.Bytes.new()
+            message.push_str("Resource '")
+            message.push_bytes(uri.view_of())
+            message.push_str("' not found")
+            return .Reply { line: error_line(id, RESOURCE_NOT_FOUND, message.view_of()) }
+        }
+        return .Run { job: Job { key: key.clone(), id: id.clone(), tool: "", arguments: [], uri, protocol: protocol.clone() } }
+    }
+    if method == "prompts/get" {
+        let name = context.lib.decode_utf8((text_of(params, "name") ?? []).view_of())
+        return failed(id, INVALID_PARAMS, "Prompt '$name' not found")
+    }
+    if method == "completion/complete" { return complete(id, params) }
+    done(id, "{}")
+}
+
+/// The key a request's `id` is cancelled by: a number and the text of it are different ids.
+priv fn request_key(id: Vec<u8>) -> str {
+    if id[0] == '"' {
+        let text = context.lib.json_text(id.view_of()) ?? []
+        return "s:${context.lib.well_formed(text.view_of())}"
+    }
+    let number = context.lib.decode_utf8(id.view_of())
+    let parsed = try std.num.parse_f64(number)
+    match move parsed {
+        .Ok(value) => "n:$value",
+        .Err(_) => "n:$number",
+    }
+}
+
+priv fn method_name(value: Vec<u8>) -> str {
+    if value[0] == '"' { return context.lib.well_formed((context.lib.json_text(value.view_of()) ?? []).view_of()) }
+    if value[0] == '{' { return "[object Object]" }
+    if value[0] == '[' { return "" }
+    context.lib.decode_utf8(value.view_of())
+}
+
+priv fn cancellation(message: Vec<context.lib.Member>) -> Action {
+    let params = members_of(context.lib.json_member(message, "params") ?? [])
+    let .Some(id) = context.lib.json_member(params, "requestId") else { return .Ignore }
+    if !is_token(id) { return .Ignore }
+    .Cancel { key: request_key(id) }
+}
+
+/// What one line asks for. `protocol` is the version `initialize` settled, empty before it.
+priv fn receive(line: [u8], mut protocol: str) -> Action {
+    let text = context.lib.decode_utf8(line)
+    let s = context.lib.trim(text)
+    if s.is_empty() { return .Ignore }
+    if !context.lib.json_valid(s) { return failed("null", PARSE_ERROR, "Parse error") }
+    if s[0] == '[' { return failed("null", INVALID_REQUEST, "JSON-RPC batches are not supported") }
+    let .Some(message) = context.lib.json_object(s) else { return failed("null", INVALID_REQUEST, "Invalid Request") }
+    let found = context.lib.json_member(message, "method")
+    let .Some(raw_method) = found else {
+        if context.lib.json_member(message, "result").is_some() || context.lib.json_member(message, "error").is_some() { return .Ignore }
+        return failed("null", INVALID_REQUEST, "Invalid Request")
+    }
+    let method = method_name(raw_method)
+    let .Some(raw_id) = context.lib.json_member(message, "id") else {
+        if method == "notifications/cancelled" { return cancellation(message) }
+        return .Ignore
+    }
+    let empty = context.lib.same(raw_id.view_of(), "null")
+    if !empty && !is_token(raw_id) { return failed("null", INTERNAL_ERROR, "Internal error") }
+    let id: str = if empty { "\"\"" } else { context.lib.decode_utf8(raw_id.view_of()) }
+    if !known_method(method) { return failed(id, METHOD_NOT_FOUND, "Method not found: $method") }
+    let params: Vec<context.lib.Member> = match context.lib.json_member(message, "params") {
+        .Some(value) => if is_object(value) {
+            members_of(value)
+        } else if context.lib.same(value.view_of(), "null") && takes_no_params(method) {
+            []
+        } else {
+            return invalid_params(id)
+        },
+        .None => [],
+    }
+    if !params_fit(method, params) { return invalid_params(id) }
+    dispatch(method, id, request_key(std.bytes.of_str(id)), params, mut protocol)
+}
+
+/// The reply a job ends with.
+priv fn run_job(job: Job, limits: Limits) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let answer = if job.tool.is_empty() {
+        resource(job.uri.view_of(), limits)
+    } else {
+        let members = members_of(job.arguments.clone())
+        if job.tool == "git_context" {
+            git_context(members, limits)
+        } else if job.tool == "stack_context" {
+            stack_context(members, limits)
+        } else {
+            command_help(members)
+        }
+    }
+    let result = std.bytes.Bytes.new()
+    if job.tool.is_empty() {
+        if answer.failed { return error_line(job.id, INTERNAL_ERROR, answer.text.view_of()) }
+        result.push_str("{\"contents\":[{\"uri\":")
+        context.lib.push_json_string(mut result, job.uri.view_of())
+        result.push_str(",\"mimeType\":\"text/plain\",\"text\":")
+        context.lib.push_json_string(mut result, answer.text.view_of())
+        result.push_str("}]}")
+        return result_line(job.id, result.view_of())
+    }
+    result.push_str("{\"content\":[{\"type\":\"text\",\"text\":")
+    context.lib.push_json_string(mut result, answer.text.view_of())
+    result.push_str("}],\"isError\":")
+    result.push_str(if answer.failed { "true" } else { "false" })
+    if modern(job.protocol) && !answer.failed && !answer.structured.is_empty() {
+        result.push_str(",\"structuredContent\":")
+        result.push_bytes(answer.structured.view_of())
+    }
+    result.push_str("}")
+    result_line(job.id, result.view_of())
+}

@@ -1,0 +1,166 @@
+/// `context agent call`: one tool run with its JSON input. Mirrors `agent/tools.ts`.
+namespace context.agent
+
+pub struct AgentError {
+    pub message: str,
+}
+
+priv const TIMEOUT_SECONDS: i64 = 120
+
+/// One input a tool takes: its name, and whether it holds text rather than a flag.
+priv struct Field {
+    name: str,
+    text: bool,
+}
+
+priv fn switch(name: str) -> Field { Field { name: name.clone(), text: false } }
+
+priv fn text_field(name: str) -> Field { Field { name: name.clone(), text: true } }
+
+priv fn fields(tool: str) -> Vec<Field> {
+    if tool == "stack" { return [text_field("dir")] }
+    [
+        switch("comments"),
+        switch("reviews"),
+        switch("labels"),
+        switch("checks"),
+        switch("noDescription"),
+        switch("noPr"),
+        switch("remotes"),
+        switch("noBranchMetadata"),
+        switch("noStatus"),
+        switch("noWorkScope"),
+        text_field("since"),
+    ]
+}
+
+priv fn invalid(message: str) -> AgentError { AgentError { message: "Invalid input: $message" } }
+
+priv fn at_key(expected: str, key: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("Expected $expected\n  at [")
+    context.lib.push_json_string(mut out, key)
+    out.push_str("]")
+    context.lib.decode_utf8(out.view_of())
+}
+
+/// The number `key` names as an array index, which JavaScript lists before other keys.
+priv fn index_key(key: [u8]) -> Option<u64> {
+    if key.is_empty() || key.len() > 10 || (key.len() > 1 && key[0] == '0') { return .None }
+    let value: u64 = 0
+    for b in key {
+        if b < '0' || b > '9' { return .None }
+        value = value * 10 + (b - '0').to_u64()
+    }
+    if value < 4_294_967_295 { .Some(value) } else { .None }
+}
+
+/// The keys the tool doesn't take, in JavaScript's property order.
+priv fn excess(members: Vec<context.lib.Member>, known: Vec<Field>) -> Vec<str> {
+    let numbered = std.BTreeMap.new<u64, str>()
+    let named: Vec<str> = []
+    for member in members {
+        let taken = false
+        for field in known {
+            if context.lib.same(member.key.view_of(), field.name) { taken = true }
+        }
+        if taken { continue }
+        let line = at_key("no excess property", member.key.view_of())
+        match index_key(member.key.view_of()) {
+            .Some(index) => numbered.insert(index, line),
+            .None => named.push(line),
+        }
+    }
+    let out: Vec<str> = []
+    numbered.for_each { _, line => out.push(line.clone()) }
+    for line in named { out.push(line.clone()) }
+    out
+}
+
+/// The input as the tool's members, refused with every problem it has.
+priv fn decode(tool: str, input: str) -> Vec<context.lib.Member> fails { AgentError } {
+    let text: str = if context.lib.trim(input).is_empty() { "{}" } else { input.clone() }
+    if !context.lib.json_valid(text) { fail invalid("Expected a valid JSON string") }
+    let members = match context.lib.json_object(text) {
+        .Some(found) => found,
+        .None => fail invalid("Expected object"),
+    }
+    let known = fields(tool)
+    let problems = excess(members, known)
+    for field in known {
+        let value = match context.lib.json_member(members, field.name) {
+            .Some(found) => found,
+            .None => continue,
+        }
+        let fits = if field.text {
+            value[0] == '"'
+        } else {
+            context.lib.same(value.view_of(), "true") || context.lib.same(value.view_of(), "false")
+        }
+        if !fits { problems.push(at_key(if field.text { "string" } else { "boolean" }, field.name)) }
+    }
+    if !problems.is_empty() { fail invalid(std.text.join(problems, "\n")) }
+    members
+}
+
+priv fn flag(members: Vec<context.lib.Member>, name: str) -> bool {
+    match context.lib.json_member(members, name) {
+        .Some(value) => context.lib.same(value.view_of(), "true"),
+        .None => false,
+    }
+}
+
+priv fn string_input(members: Vec<context.lib.Member>, name: str) -> str {
+    match context.lib.json_member(members, name) {
+        .Some(value) => match context.lib.json_text(value.view_of()) {
+            .Some(text) => context.lib.well_formed(text.view_of()),
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+priv fn run_git_tool(members: Vec<context.lib.Member>, runner: context.git.Runner) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Process } fails { AgentError } {
+    let options = context.git.default_options()
+    options.comments = flag(members, "comments")
+    options.reviews = flag(members, "reviews")
+    options.labels = flag(members, "labels")
+    options.checks = flag(members, "checks")
+    options.description = !flag(members, "noDescription")
+    options.pull_request = !flag(members, "noPr")
+    options.remote_details = flag(members, "remotes")
+    options.branch_metadata = !flag(members, "noBranchMetadata")
+    options.status = !flag(members, "noStatus")
+    options.work_scope = !flag(members, "noWorkScope")
+    // git reads the date itself here, and an empty one is as if it were left out.
+    let since = string_input(members, "since")
+    if !since.is_empty() { options.since = .Some(since) }
+    let data = context.git.build_context(runner, options) catch {
+        context.git.ContextError { message } => fail AgentError { message },
+    }
+    context.lib.indented(context.git.render_json(data).view_of())
+}
+
+priv fn run_stack_tool(members: Vec<context.lib.Member>, timeout_ms: u64) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { AgentError } {
+    let cwd = std.sys.Fs.resolve(".") catch {
+        std.sys.IoError { kind, .. } => fail AgentError { message: "stack: $kind" },
+    }
+    context.lib.indented(context.stack.render_json(context.stack.detect_at(cwd, string_input(members, "dir"), timeout_ms)).view_of())
+}
+
+priv fn run_tool(tool: str, members: Vec<context.lib.Member>, runner: context.git.Runner, scan_ms: u64) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { AgentError } {
+    if tool == "stack" { return run_stack_tool(members, scan_ms)? }
+    run_git_tool(members, runner)?
+}
+
+/// Runs `tool` (`git` or `stack`) with `input` in the current directory, and answers its JSON.
+pub fn call(tool: str, input: str) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { AgentError } {
+    let members = decode(tool, input)?
+    // The environment is read here: the task the limit runs the tool in can't.
+    let runner = context.git.runner_from_env("")
+    let scan_ms = context.stack.timeout_from_env()
+    with_timeout(std.time.seconds(TIMEOUT_SECONDS)) { run_tool(tool, members, runner, scan_ms)? } catch {
+        AgentError { message } => fail AgentError { message },
+        std.tasks.Timeout { .. } => fail AgentError { message: "$tool timed out" },
+    }
+}

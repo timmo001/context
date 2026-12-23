@@ -242,6 +242,49 @@ pub fn json_skip(s: [u8], mut at: u64, mut finite: bool) fails { BadJson } {
     }
 }
 
+/// Pretty-prints compact JSON as `JSON.stringify(value, null, 2)` lays it out.
+pub fn indented(json: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(json.len() * 2)
+    let depth: u64 = 0
+    let quoted = false
+    let escaped = false
+    for i in 0..json.len() {
+        let b = json[i]
+        if quoted {
+            out.push_byte(b)
+            if escaped {
+                escaped = false
+            } else if b == '\\' {
+                escaped = true
+            } else if b == '"' {
+                quoted = false
+            }
+        } else if b == '{' || b == '[' {
+            out.push_byte(b)
+            depth += 1
+            if i + 1 < json.len() && json[i + 1] != '}' && json[i + 1] != ']' { push_break(mut out, depth) }
+        } else if b == '}' || b == ']' {
+            depth -= 1
+            if json[i - 1] != '{' && json[i - 1] != '[' { push_break(mut out, depth) }
+            out.push_byte(b)
+        } else if b == ',' {
+            out.push_byte(b)
+            push_break(mut out, depth)
+        } else if b == ':' {
+            out.push_str(": ")
+        } else {
+            quoted = b == '"'
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+priv fn push_break(mut out: std.bytes.Bytes, depth: u64) {
+    out.push_byte('\n')
+    for _ in 0..depth { out.push_str("  ") }
+}
+
 /// Appends `value` (WTF-8) as `JSON.stringify` writes a string.
 pub fn push_json_string(mut out: std.bytes.Bytes, value: [u8]) {
     out.push_byte('"')
