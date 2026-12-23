@@ -74,13 +74,13 @@ const pullModes: readonly Mode[] = [
   { flags: details, colour: true },
 ];
 
-const commands = {
-  stack: { name: "stack", modes: stackModes },
-  git: { name: "git", modes: gitModes },
-  "git-pr": { name: "git", modes: pullModes },
-};
+const commands = [
+  { option: "stack", name: "stack", modes: stackModes },
+  { option: "git", name: "git", modes: gitModes },
+  { option: "git-pr", name: "git", modes: pullModes },
+];
 
-const chosen = commands[values.command as keyof typeof commands];
+const chosen = commands.find((command) => command.option === values.command);
 
 if (chosen === undefined || positionals.length === 0) {
   console.error(
