@@ -53,6 +53,15 @@ pub fn has_terminator(s: [u8], from: u64) -> bool {
     }
 }
 
+/// Just past the last offset where a line terminator starts, else 0: `has_terminator(s, i)` is
+/// `i < terminators_end(s)`, so a scan can ask at every offset without reading ahead each time.
+pub fn terminators_end(s: [u8]) -> u64 {
+    loop (i: u64 = s.len()) {
+        if i == 0 || terminator_len(s, i - 1) > 0 { break i }
+        continue(i - 1)
+    }
+}
+
 /// `String.prototype.trim`.
 pub fn trim(s: [u8]) -> [u8] from { s } {
     let start = skip_space(s, 0)

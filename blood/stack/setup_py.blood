@@ -1,9 +1,25 @@
 /// The literal dependency lists in a `setup.py`'s `setup()` call, read without running it.
+///
+/// A list or `{` can start inside what an earlier start read as a string or comment, so every
+/// start is tried, as the original's regular expressions do. What keeps that linear is answering
+/// the repeated work once: where whitespace and comments end, where each `{` closes, and which
+/// list items are already known to fail.
 namespace context.stack
 
 priv struct StringList {
     values: Vec<str>,
     end: u64,
+}
+
+priv const NONE: u32 = 0xFFFF_FFFF
+
+priv struct Source {
+    /// Past the Python whitespace and comments starting at each offset.
+    skips: Vec<u32>,
+    /// The `}` closing each `{`, else `NONE`.
+    closers: Vec<u32>,
+    /// The end of the lists that failed with an item at each offset, else `NONE`.
+    failed: Vec<u32>,
 }
 
 priv fn is_at(s: [u8], at: u64, want: u8) -> bool { at < s.len() && s[at] == want }
@@ -20,27 +36,96 @@ priv fn at_line_start(s: [u8], at: u64) -> bool {
     before == '\n' || before == '\r' || (at >= 3 && s[at - 3] == 0xE2 && s[at - 2] == 0x80 && (before == 0xA8 || before == 0xA9))
 }
 
-/// Past Python whitespace and comments, stopping at `end`.
-priv fn skip_python_space(s: [u8], start: u64, end: u64) -> u64 {
-    loop (i: u64 = start) {
-        if i >= end { break i }
-        let n = context.lib.space_len(s, i)
-        if n > 0 { continue(i + n) }
-        if s[i] == '#' {
-            let newline = std.bytes.find_byte(s, i + 1, s.len(), '\n')
-            continue(if newline >= s.len() || newline >= end { end } else { newline + 1 })
-        }
-        break i
-    }
+priv fn filled(len: u64) -> Vec<u32> {
+    let values: Vec<u32> = Vec.with_capacity(len)
+    for _ in 0..len { values.push(NONE) }
+    values
 }
 
-priv fn string_list(s: [u8], start: u64, end: u64) -> Option<StringList> {
+/// Fills `skips` and `closers` in one pass from the end. `closing` reads from a `{` in one of
+/// three states (code, or inside either quote), so each offset's answer in each state follows
+/// from the offsets after it.
+priv fn source(s: [u8]) -> Source {
+    let n = s.len()
+    let skips = filled(n + 1)
+    skips[n] = n.to_u32()
+    let closers = filled(n)
+    // For a `}` still unmatched, the next unmatched one after it.
+    let outer = filled(n)
+
+    // The first unmatched `}` seen from the next offset or two, in each state.
+    let code: u32 = NONE
+    let double_1: u32 = NONE
+    let double_2: u32 = NONE
+    let single_1: u32 = NONE
+    let single_2: u32 = NONE
+    // The same, in code, from just past the next newline.
+    let next_line: u32 = NONE
+    let next_line_skip = n.to_u32()
+
+    loop (i: u64 = n) {
+        if i == 0 { break }
+        let at = i - 1
+        let b = s[at]
+
+        let width = context.lib.space_len(s, at)
+        skips[at] = if width > 0 {
+            skips[at + width]
+        } else if b == '#' {
+            next_line_skip
+        } else {
+            at.to_u32()
+        }
+
+        let double_0 = if b == '\\' { double_2 } else if b == '"' { code } else { double_1 }
+        let single_0 = if b == '\\' { single_2 } else if b == '\'' { code } else { single_1 }
+        let here = if b == '"' {
+            double_1
+        } else if b == '\'' {
+            single_1
+        } else if b == '#' {
+            next_line
+        } else if b == '}' {
+            outer[at] = code
+            at.to_u32()
+        } else if b == '{' {
+            closers[at] = code
+            if code == NONE { NONE } else { outer[code.to_u64()] }
+        } else {
+            code
+        }
+
+        if b == '\n' {
+            next_line = code
+            next_line_skip = skips[at + 1]
+        }
+        double_2 = double_1
+        double_1 = double_0
+        single_2 = single_1
+        single_1 = single_0
+        code = here
+        continue(at)
+    }
+    Source { skips, closers, failed: filled(n + 1) }
+}
+
+/// Past Python whitespace and comments, stopping at `end`, which is a closing delimiter.
+priv fn skip_python_space(source: Source, at: u64, end: u64) -> u64 {
+    if at >= end { return at }
+    std.num.min(source.skips[at].to_u64(), end)
+}
+
+priv fn string_list(s: [u8], mut source: Source, start: u64, end: u64) -> Option<StringList> {
     if !is_at(s, start, '[') { return .None }
     let values: Vec<str> = Vec.new()
-    loop (i: u64 = start + 1) {
-        if i >= end { break .None }
-        let at = skip_python_space(s, i, end)
+    let items: Vec<u64> = Vec.new()
+    let found = loop (i: u64 = start + 1) {
+        if i >= end { break Option<StringList>.None }
+        let at = skip_python_space(source, i, end)
         if is_at(s, at, ']') { break .Some(StringList { values: values.clone(), end: at + 1 }) }
+        // A list that has already failed from this item fails again.
+        if source.failed[at] == end.to_u32() { break .None }
+        items.push(at)
         if at >= s.len() || (s[at] != '"' && s[at] != '\'') { break .None }
         let quote = s[at]
         if is_at(s, at + 1, quote) && is_at(s, at + 2, quote) { break .None }
@@ -60,11 +145,15 @@ priv fn string_list(s: [u8], start: u64, end: u64) -> Option<StringList> {
         }
         let .Some(after) = closed else { break .None }
         values.push(std.text.from_utf8_lossy(value.view_of()))
-        let next = skip_python_space(s, after, end)
+        let next = skip_python_space(source, after, end)
         if is_at(s, next, ',') { continue(next + 1) }
         if is_at(s, next, ']') { break .Some(StringList { values: values.clone(), end: next + 1 }) }
         break .None
     }
+    if found is .None {
+        for i in 0..items.len() { source.failed[items[i]] = end.to_u32() }
+    }
+    found
 }
 
 /// The index of the delimiter that closes the one at `start`, past strings and comments.
@@ -158,10 +247,10 @@ priv fn add_names(values: Vec<str>, mut names: Vec<str>) {
     }
 }
 
-/// The next `: [` at or past `from`, as the index of the colon and of the bracket.
-priv fn next_list_value(s: [u8], from: u64) -> Option<Assignment> {
+/// The next `: [` from `from` to `end`, as the index of the colon and of the bracket.
+priv fn next_list_value(s: [u8], from: u64, end: u64) -> Option<Assignment> {
     loop (i: u64 = from) {
-        if i >= s.len() { break .None }
+        if i >= end { break .None }
         if s[i] == ':' {
             let bracket = context.lib.skip_space(s, i + 1)
             if is_at(s, bracket, '[') { break .Some(Assignment { at: i, open: bracket }) }
@@ -175,12 +264,13 @@ pub fn setup_py_dependencies(text: str) -> Vec<str> {
     let names: Vec<str> = Vec.new()
     let .Some(call) = setup_call(s) else { return names }
     let .Some(end) = closing(s, call, '(', ')') else { return names }
+    let prepared = source(s)
 
     let direct = ["install_requires", "tests_require", "setup_requires"]
     loop (from: u64 = call + 1) {
         let .Some(found) = next_assignment(s, from, direct, '[') else { break }
         if found.at >= end { break }
-        if string_list(s, found.open, end) is .Some(list) {
+        if string_list(s, mut prepared, found.open, end) is .Some(list) {
             add_names(list.values, mut names)
             continue(list.end)
         }
@@ -191,12 +281,12 @@ pub fn setup_py_dependencies(text: str) -> Vec<str> {
     loop (from: u64 = call + 1) {
         let .Some(found) = next_assignment(s, from, extras, '{') else { break }
         if found.at >= end { break }
-        let close = closing(s, found.open, '{', '}') ?? end + 1
+        let close = prepared.closers[found.open].to_u64()
+        // Unclosed is `NONE`, which is past any end.
         if close > end { continue(found.open + 1) }
         loop (item_from: u64 = found.open + 1) {
-            let .Some(item) = next_list_value(s, item_from) else { break }
-            if item.at >= close { break }
-            if string_list(s, item.open, close) is .Some(list) {
+            let .Some(item) = next_list_value(s, item_from, close) else { break }
+            if string_list(s, mut prepared, item.open, close) is .Some(list) {
                 add_names(list.values, mut names)
                 continue(list.end)
             }

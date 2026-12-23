@@ -61,6 +61,16 @@ test "Pipfile: the package tables" {
     }
 }
 
+// Each of these once took time quadratic in the file's size.
+test "large hostile manifests keep the original's answer" {
+    let go = "module x\n${repeated("//", 100_000)}\r \nrequire example.test/a v1\n"
+    assert listed(go_mod_dependencies(go)) == "example.test/a"
+    let requirements = "${repeated(" #", 100_000)}\r \nflask\n"
+    assert listed(requirements_dependencies(requirements)) == "flask"
+    let setup = "setup(\n${repeated("extras_require={\n", 15_000)}install_requires=['django'],\nextras_require={'a': ['flask']},\n)\n"
+    assert listed(setup_py_dependencies(setup)) == "django,flask"
+}
+
 test "setup.py: literal dependency lists in the setup call only" {
     let text = "\noutside = [\"Django\"]\ninstall_requires = [\"Flask\"]\n\nsetup(\n    name=\"sample\",\n    install_requires=[\"FastAPI>=0.115\", \"PyTest[testing]\"],\n    extras_require={\n        \"lint\": [\"Ruff\", \"Black>=25\"],\n    },\n)\n"
     assert listed(setup_py_dependencies(text)) == "black,fastapi,pytest,ruff"

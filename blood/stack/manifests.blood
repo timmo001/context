@@ -33,12 +33,13 @@ pub fn sorted_unique(move names: Vec<str>) -> Vec<str> {
 
 /// `replace(/\s+#.*$/, "")`: where that match starts, else the whole length.
 priv fn comment_start(s: [u8]) -> u64 {
+    let terminated = context.lib.terminators_end(s)
     loop (i: u64 = 0) {
         if i >= s.len() { break s.len() }
         let n = context.lib.space_len(s, i)
         if n == 0 { continue(i + 1) }
         let after = context.lib.skip_space(s, i)
-        if after < s.len() && s[after] == '#' && !context.lib.has_terminator(s, after + 1) { break i }
+        if after < s.len() && s[after] == '#' && after + 1 >= terminated { break i }
         continue(after)
     }
 }
@@ -98,9 +99,10 @@ priv fn split_lines(s: [u8]) -> Vec<(u64, u64)> {
 
 /// `replace(/\/\/.*$/, "")`.
 priv fn without_go_comment(line: [u8]) -> [u8] from { line } {
+    let terminated = context.lib.terminators_end(line)
     loop (i: u64 = 0) {
         if i + 1 >= line.len() { break line }
-        if line[i] == '/' && line[i + 1] == '/' && !context.lib.has_terminator(line, i + 2) { break line[0..i] }
+        if line[i] == '/' && line[i + 1] == '/' && i + 2 >= terminated { break line[0..i] }
         continue(i + 1)
     }
 }
