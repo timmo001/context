@@ -1,5 +1,14 @@
 {
   "skills": {
+    "blood": {
+      "commit": "6099d421b8fd4730fc868bbaefd53ae9ceedf933",
+      "computedHash": "956cc3e275608b9be1e9e700e543855701b915edf8c481fac89f5274ce0203b2",
+      "installMode": "copy",
+      "ref": "6099d421b8fd4730fc868bbaefd53ae9ceedf933",
+      "skillPath": "skills/blood/SKILL.md",
+      "source": "anomalyco/blood",
+      "sourceType": "github"
+    },
     "changeset-scope": {
       "commit": "4b26e5f7c3c4a9710ef0af7a39af6be63d445748",
       "computedHash": "82ba455dbb6c63a024998c4c2941875f188ed07acd53f405942efd638db82961",
@@ -30,22 +39,6 @@
       "ref": "a1537921969c7cfc4d985befaba7752313da0fce",
       "skillPath": "skills/effect/SKILL.md",
       "source": "kitlangton/skills",
-      "sourceType": "github"
-    },
-    "effect-gh": {
-      "commit": "9ac169cd748386283cd3a8a25ebc2b37ee1a1640",
-      "computedHash": "4fe624fa7bc72b82211337edc8899b26506443d1d0f478345b761c8702cab7ae",
-      "installMode": "copy",
-      "ref": "9ac169cd748386283cd3a8a25ebc2b37ee1a1640",
-      "skillPath": "skills/effect-gh/SKILL.md",
-      "source": "timmo001/effect-gh",
-      "sourceType": "github"
-    },
-    "effect-service-design": {
-      "computedHash": "930773d96339c6decd50293d9d711d69419b0d0165e2c2ae35599dee8467567a",
-      "ref": "8603380821fee6a77c82639f364ce8fe4f5a92be",
-      "skillPath": "effect-service-design/SKILL.md",
-      "source": "dmmulroy/skills",
       "sourceType": "github"
     },
     "skill-prefixes": {
