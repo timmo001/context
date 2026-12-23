@@ -101,6 +101,15 @@ test "since reads relative, epoch and written dates and rejects the rest" {
     }
 }
 
+test "the diff flags are left out under --json" {
+    provide { std.sys.Host } {
+        let text = options_from(context.cli.parse_args(["git", "--diff", "--branch-diff"])?)
+        assert text.diff && text.branch_diff
+        let json = options_from(context.cli.parse_args(["git", "--json", "--diff", "--branch-diff"])?)
+        assert !json.diff && !json.branch_diff
+    }
+}
+
 priv fn snapshot(root: str, options: Options) -> str needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     let data = build_context(Runner { cwd: root.clone(), max_bytes: 1_048_576, timeout_ms: 30_000 }, options)?
     let out = render_text(data, context.lib.Styler { colour: false })

@@ -1,22 +1,8 @@
-/// `context git`: its arguments, help and output. Mirrors `commands/Context.ts` and
-/// `git-options.ts`.
+/// `context git`: its options and output. Mirrors `commands/Context.ts` and `git-options.ts`.
 namespace context.git
-
-priv const HELP: str = "Usage: context git [options]\n\nPrint branch context for the current git repository: repository root, branch/base header, HEAD, ahead/behind state, pull request summary for feature branches, working-tree status, branch work-scope, recent commits, and optional full diffs.\nDesigned as a single command for agents to get full working-tree and branch context, and as the shared producer for the git_context MCP tool.\n\nModes:\n  (default)       Context summary: repo, branch, PR, status, branch files, commits\n  --json          Emit the structured branch-context payload\n  --diff          Also print full unstaged and staged diffs\n  --branch-diff   Also print the full diff vs the default branch\n  --remotes       Also include remote fetch/push URLs\n  --since <date>  Show recent commits since a date instead of the default window\n\nOptions:\n  --json                Emit the structured payload instead of text\n  --comments            Include pull request conversation comments\n  --reviews             Include individual pull request reviews\n  --labels              Include pull request labels\n  --checks              Include CI check runs (makes a second gh call)\n  --no-description      Omit the pull request description\n  --no-pr               Omit the pull request block entirely\n  --remotes             Include remote fetch/push URLs in branch metadata\n  --no-branch-metadata  Omit the branch metadata block\n  --no-status           Omit the working-tree status block\n  --no-work-scope       Omit the branch work-scope block\n  --diff                Append full unstaged and staged diffs for changed files\n  --branch-diff         Append the merge-base diff vs the default branch\n  --since <date>        Show recent commits since this date or relative duration\n  --help, -h            Show this help message\n\nExamples:\n  context git\n  context git --comments --reviews\n  context git --labels --checks\n  context git --remotes\n  context git --diff\n  context git --branch-diff\n  context git --json\n  context git --since \"2 days ago\"\n"
 
 priv const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000
 priv const DEFAULT_COMMAND_MAX_OUTPUT_BYTES: u64 = 16_777_216
-
-pub fn git_command_spec() -> context.cli.CommandSpec {
-    let options: Vec<context.cli.OptionSpec> = Vec.new()
-    let flags: Vec<str> = ["--json", "--comments", "--reviews", "--labels", "--checks", "--no-description", "--no-pr", "--remotes", "--no-branch-metadata", "--no-status", "--no-work-scope", "--diff", "--branch-diff"]
-    for flag in flags {
-        options.push(context.cli.OptionSpec { name: flag.clone(), short: .None, value: .Flag })
-    }
-    options.push(context.cli.OptionSpec { name: "--since", short: .None, value: .Since })
-    options.push(context.cli.OptionSpec { name: "--help", short: .Some("-h"), value: .Flag })
-    context.cli.CommandSpec { name: "git", options, max_positionals: 0 }
-}
 
 /// How commands run in `cwd` (empty for the current directory), with the limits from the
 /// environment.
@@ -50,12 +36,6 @@ pub fn options_from(args: context.cli.ParsedArgs) -> Options {
 
 /// What `context git` writes to stdout.
 pub fn run_git(args: context.cli.ParsedArgs) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { ContextError } {
-    if context.cli.has_option(args, "--help") {
-        let help = std.bytes.Bytes.new()
-        help.push_str(HELP)
-        return help
-    }
-
     let json = context.cli.has_option(args, "--json")
     if json {
         let diff = context.cli.has_option(args, "--diff")

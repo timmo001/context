@@ -1,0 +1,104 @@
+/// The help text, as `help.ts` renders it from the description.
+namespace context.cli
+
+priv struct Row {
+    label: str,
+    text: str,
+}
+
+priv fn line(mut out: str, text: str) {
+    out.push(text)
+    out.push("\n")
+}
+
+priv fn aligned(mut out: str, title: str, rows: Vec<Row>) {
+    let width = loop (i: u64 = 0, widest: u64 = 0) {
+        if i >= rows.len() { break widest }
+        continue(i + 1, std.num.max(widest, rows[i].label.len()))
+    }
+    line(mut out, "$title:")
+    for row in rows {
+        out.push("  ")
+        out.push(row.label)
+        for _ in row.label.len()..width + 2 { out.push(" ") }
+        line(mut out, row.text)
+    }
+}
+
+/// A mode line split at its last run of two or more spaces.
+priv fn mode_row(mode: str) -> Row {
+    let bytes: [u8] = mode
+    let found = loop (i: u64 = bytes.len()) {
+        if i < 2 { break 0 }
+        if bytes[i - 1] == ' ' && bytes[i - 2] == ' ' { break i }
+        continue(i - 1)
+    }
+    if found == 0 { return Row { label: mode.clone(), text: "" } }
+    Row { label: mode[0..found].trim().clone(), text: mode[found..mode.len()].trim().clone() }
+}
+
+priv fn option_label(option: OptionSpec) -> str {
+    let label = option.name.clone()
+    if !option.short.is_empty() {
+        label.push(", ")
+        label.push(option.short)
+    }
+    if !option.value_name.is_empty() { label.push(" <${option.value_name}>") }
+    label
+}
+
+priv fn command_help(command: CommandSpec) -> str {
+    let out = ""
+    line(mut out, "Usage: context ${command.name} ${command.usage}")
+    line(mut out, "")
+    if !command.description.is_empty() {
+        for paragraph in command.description { line(mut out, paragraph) }
+        line(mut out, "")
+    }
+    if !command.modes.is_empty() {
+        let rows: Vec<Row> = []
+        for mode in command.modes { rows.push(mode_row(mode)) }
+        aligned(mut out, "Modes", rows)
+        line(mut out, "")
+    }
+    let rows: Vec<Row> = []
+    for option in command.options { rows.push(Row { label: option_label(option), text: option.description.clone() }) }
+    aligned(mut out, "Options", rows)
+    line(mut out, "")
+    line(mut out, "Examples:")
+    for example in command.examples { line(mut out, "  $example") }
+    out
+}
+
+priv fn root_help() -> str {
+    let out = ""
+    line(mut out, "Usage: context <command> [options]")
+    line(mut out, "")
+    line(mut out, "Standalone CLI and MCP server for deterministic repository context.")
+    line(mut out, "")
+    let rows: Vec<Row> = []
+    for command in commands() { rows.push(Row { label: command.name.clone(), text: command.summary.clone() }) }
+    aligned(mut out, "Commands", rows)
+    line(mut out, "")
+    line(mut out, "Options:")
+    line(mut out, "  --help, -h  Show this help message")
+    line(mut out, "")
+    line(mut out, "Examples:")
+    line(mut out, "  context git                    Branch context for agents")
+    line(mut out, "  context git --json             Branch context JSON payload")
+    line(mut out, "  context git --diff             Include working-tree diffs")
+    line(mut out, "  context stack                  Tech stack context for agents")
+    line(mut out, "  context stack --json           Stack context JSON payload")
+    line(mut out, "  context mcp                    MCP server over stdio")
+    line(mut out, "")
+    line(mut out, "Run 'context <command> --help' for command-specific options.")
+    out
+}
+
+/// The help for `name`, or for `context` itself when it's empty, ending in a newline.
+pub fn render_help(name: str) -> str {
+    for command in commands() {
+        if command.name == name { return command_help(command) }
+    }
+    root_help()
+}

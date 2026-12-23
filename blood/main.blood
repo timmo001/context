@@ -1,4 +1,4 @@
-/// The `context` command. `git` and `stack` are ported; the rest stay in the TypeScript version.
+/// The `context` command. `agent` and `mcp` stay in the TypeScript version.
 namespace context
 
 priv fn fail_with(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
@@ -6,44 +6,64 @@ priv fn fail_with(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
     1
 }
 
-priv fn write(command: str, out: std.bytes.Bytes) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+priv fn usage_error(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    fail_with("${message}\nRun 'context --help' to see available commands.")
+}
+
+priv fn write(command: str, out: [u8]) -> u8 needs { std.sys.Env, std.sys.Stdio } {
     try {
-        std.sys.Stdio.write_out(out.view_of())?
+        std.sys.Stdio.write_out(out)?
         0
     } catch {
         error => fail_with("context $command: ${error.kind}"),
     }
 }
 
-priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let args = std.os.args()
-    let command: str = if args.is_empty() { "" } else { args[0].clone() }
-    if command != "git" && command != "stack" {
-        let given = if command.is_empty() { "context" } else { "context $command" }
-        return fail_with("${given}: not in the Blood version yet; use the TypeScript context.")
+priv fn not_ported(command: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    fail_with("context $command: not in the Blood version yet; use the TypeScript context.")
+}
+
+priv fn run_command(parsed: context.cli.ParsedArgs) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let command = parsed.command.clone()
+    if command.is_empty() || context.cli.has_option(parsed, "--help") {
+        return write(command, context.cli.render_help(command))
     }
-
-    let rest: Vec<str> = Vec.new()
-    for i in 1..args.len() { rest.push(args[i].clone()) }
-
-    let spec = if command == "git" { context.git.git_command_spec() } else { context.stack.stack_command_spec() }
-    let parsed = try context.cli.parse_args(spec, rest)
-    let found = match move parsed {
-        .Err(error) => return fail_with("${error.message}\nRun 'context --help' to see available commands."),
-        .Ok(found) => found,
-    }
-
     if command == "git" {
-        let ran = try context.git.run_git(found)
+        let ran = try context.git.run_git(parsed)
         return match move ran {
             .Err(error) => fail_with("[context git] ${error.message}"),
-            .Ok(out) => write(command, out),
+            .Ok(out) => write(command, out.view_of()),
         }
     }
-    let ran = try context.stack.run_stack(found)
-    match move ran {
-        .Err(error) => fail_with("context stack: ${error.kind}"),
-        .Ok(out) => write(command, out),
+    if command == "stack" {
+        let ran = try context.stack.run_stack(parsed)
+        return match move ran {
+            .Err(error) => fail_with("context stack: ${error.kind}"),
+            .Ok(out) => write(command, out.view_of()),
+        }
+    }
+    if command == "completions" {
+        let shell = if parsed.positionals.is_empty() { "zsh" } else { parsed.positionals[0].clone() }
+        return write(command, context.cli.render_completions(shell))
+    }
+    if command == "help" {
+        let name = if parsed.positionals.is_empty() { "" } else { parsed.positionals[0].clone() }
+        return write(command, context.cli.render_help(name))
+    }
+    if command == "agent" {
+        let count = parsed.positionals.len()
+        let lists = count == 1 && parsed.positionals[0] == "tools"
+        let calls = count == 2 && parsed.positionals[0] == "call"
+        if !lists && !calls { return usage_error("context agent: use 'agent tools' or 'agent call <tool>'") }
+    }
+    not_ported(command)
+}
+
+priv fn run() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let parsed = try context.cli.parse_args(std.os.args())
+    match move parsed {
+        .Err(error) => usage_error(error.message),
+        .Ok(found) => run_command(found),
     }
 }
 

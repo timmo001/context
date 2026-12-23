@@ -1,0 +1,191 @@
+/// The one description of the command line: help, completions and argument parsing all read it, as
+/// they read `spec.ts`. It is plain data, so a development entry point can print it as JSON for
+/// the docs generators.
+namespace context.cli
+
+/// What an option takes: nothing, or a `--since` time.
+@derive(Copy)
+pub enum ValueKind {
+    Flag,
+    Since,
+}
+
+pub struct OptionSpec {
+    pub name: str,
+    pub short: str = "",
+    pub description: str,
+    /// The value's label in help, empty for a flag.
+    pub value_name: str = "",
+    pub value: ValueKind = .Flag,
+}
+
+pub struct ArgumentSpec {
+    pub name: str,
+    pub description: str = "",
+    /// Whether shells complete it with file names.
+    pub files: bool = false,
+    pub choices: Vec<str> = [],
+}
+
+pub struct CommandSpec {
+    pub name: str,
+    pub summary: str,
+    pub usage: str,
+    pub description: Vec<str> = [],
+    pub modes: Vec<str> = [],
+    pub options: Vec<OptionSpec>,
+    pub arguments: Vec<ArgumentSpec> = [],
+    pub examples: Vec<str>,
+}
+
+priv fn help_option() -> OptionSpec { OptionSpec { name: "--help", short: "-h", description: "Show this help message" } }
+
+priv fn json_option() -> OptionSpec { OptionSpec { name: "--json", description: "Emit the structured payload instead of text" } }
+
+priv fn flag(name: str, description: str) -> OptionSpec { OptionSpec { name: name.clone(), description: description.clone() } }
+
+priv fn git() -> CommandSpec {
+    CommandSpec {
+        name: "git",
+        summary: "Show branch context for the current repository",
+        usage: "[options]",
+        description: [
+            "Print branch context for the current git repository: repository root, branch/base header, HEAD, ahead/behind state, pull request summary for feature branches, working-tree status, branch work-scope, recent commits, and optional full diffs.",
+            "Designed as a single command for agents to get full working-tree and branch context, and as the shared producer for the git_context MCP tool.",
+        ],
+        modes: [
+            "(default)       Context summary: repo, branch, PR, status, branch files, commits",
+            "--json          Emit the structured branch-context payload",
+            "--diff          Also print full unstaged and staged diffs",
+            "--branch-diff   Also print the full diff vs the default branch",
+            "--remotes       Also include remote fetch/push URLs",
+            "--since <date>  Show recent commits since a date instead of the default window",
+        ],
+        options: [
+            json_option(),
+            flag("--comments", "Include pull request conversation comments"),
+            flag("--reviews", "Include individual pull request reviews"),
+            flag("--labels", "Include pull request labels"),
+            flag("--checks", "Include CI check runs (makes a second gh call)"),
+            flag("--no-description", "Omit the pull request description"),
+            flag("--no-pr", "Omit the pull request block entirely"),
+            flag("--remotes", "Include remote fetch/push URLs in branch metadata"),
+            flag("--no-branch-metadata", "Omit the branch metadata block"),
+            flag("--no-status", "Omit the working-tree status block"),
+            flag("--no-work-scope", "Omit the branch work-scope block"),
+            flag("--diff", "Append full unstaged and staged diffs for changed files"),
+            flag("--branch-diff", "Append the merge-base diff vs the default branch"),
+            OptionSpec { name: "--since", value_name: "date", value: .Since, description: "Show recent commits since this date or relative duration" },
+            help_option(),
+        ],
+        examples: [
+            "context git",
+            "context git --comments --reviews",
+            "context git --labels --checks",
+            "context git --remotes",
+            "context git --diff",
+            "context git --branch-diff",
+            "context git --json",
+            "context git --since \"2 days ago\"",
+        ],
+    }
+}
+
+priv fn stack() -> CommandSpec {
+    CommandSpec {
+        name: "stack",
+        summary: "Detect the tech stack of a directory for agents",
+        usage: "[dir] [options]",
+        description: [
+            "Detect a directory's tech stack deterministically from Git-listed files, with no LLM and no external tools: languages, package ecosystems, tooling, and frameworks.",
+            "Designed as a single command for agents to learn a project's stack, and as the shared producer for the stack_context MCP tool.",
+        ],
+        modes: [
+            "(default)       Stack summary: languages, ecosystems, tooling, frameworks",
+            "--json          Emit the structured stack-context payload",
+            "--plain         Disable ANSI styling in text output",
+        ],
+        arguments: [
+            ArgumentSpec { name: "dir", description: "Directory to scan (default: current working directory)", files: true },
+        ],
+        options: [
+            json_option(),
+            flag("--plain", "Disable ANSI styling in text output"),
+            help_option(),
+        ],
+        examples: [
+            "context stack",
+            "context stack --plain",
+            "context stack --json",
+            "context stack ~/projects/app",
+        ],
+    }
+}
+
+priv fn mcp() -> CommandSpec {
+    CommandSpec {
+        name: "mcp",
+        summary: "Run the context MCP server over stdio",
+        usage: "[options]",
+        description: [
+            "Start a Model Context Protocol server exposing git_context, stack_context, and command_help tools plus read-only context resources.",
+        ],
+        options: [help_option()],
+        examples: ["context mcp"],
+    }
+}
+
+priv fn agent() -> CommandSpec {
+    CommandSpec {
+        name: "agent",
+        summary: "List or run the Code Mode tools the OpenCode plugin registers",
+        usage: "tools [--json] | call <tool>",
+        description: [
+            "The Code Mode surface for agent plugins. `agent tools` prints every tool with its input schema as JSON. `agent call <tool>` runs one in the current directory, with its input as JSON on stdin, and prints its result as JSON.",
+        ],
+        arguments: [
+            ArgumentSpec { name: "action", description: "tools to list the tools, or call to run one", choices: ["tools", "call"] },
+            ArgumentSpec { name: "tool", description: "The tool to run, from context agent tools", choices: ["git", "stack"] },
+        ],
+        options: [
+            flag("--json", "Print JSON (the only format)"),
+            help_option(),
+        ],
+        examples: [
+            "context agent tools --json",
+            "echo '{\"comments\":true}' | context agent call git",
+        ],
+    }
+}
+
+priv fn completions() -> CommandSpec {
+    CommandSpec {
+        name: "completions",
+        summary: "Generate shell completions",
+        usage: "[bash|fish|zsh]",
+        description: ["Generate shell completions for context."],
+        arguments: [ArgumentSpec { name: "shell", choices: ["bash", "fish", "zsh"] }],
+        options: [help_option()],
+        examples: [
+            "context completions zsh",
+            "context completions bash",
+            "context completions fish",
+        ],
+    }
+}
+
+priv fn help() -> CommandSpec {
+    CommandSpec {
+        name: "help",
+        summary: "Show context help",
+        usage: "[command]",
+        arguments: [
+            ArgumentSpec { name: "command", description: "Optional command to show help for", choices: ["git", "stack", "mcp", "agent", "completions"] },
+        ],
+        options: [help_option()],
+        examples: ["context help", "context help git"],
+    }
+}
+
+/// Every command, in the order help lists them.
+pub fn commands() -> Vec<CommandSpec> { [git(), stack(), mcp(), agent(), completions(), help()] }

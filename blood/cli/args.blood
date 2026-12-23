@@ -1,31 +1,13 @@
-/// Parses one command's arguments as `args.ts` does, with its messages.
+/// Parses the command line as `args.ts` does, with its messages, from the description.
 namespace context.cli
-
-/// What an option takes: nothing, a value as written, or a `--since` time.
-@derive(Copy)
-pub enum ValueKind {
-    Flag,
-    Text,
-    Since,
-}
-
-pub struct OptionSpec {
-    pub name: str,
-    pub short: Option<str>,
-    pub value: ValueKind,
-}
-
-pub struct CommandSpec {
-    pub name: str,
-    pub options: Vec<OptionSpec>,
-    pub max_positionals: u64,
-}
 
 pub struct UsageError {
     pub message: str,
 }
 
 pub struct ParsedArgs {
+    /// The command's name, empty for `context` on its own.
+    pub command: str,
     /// Each option given, by its long name, with the value of one that takes one.
     pub options: std.BTreeMap<str, str>,
     pub positionals: Vec<str>,
@@ -33,27 +15,26 @@ pub struct ParsedArgs {
 
 pub fn has_option(args: ParsedArgs, name: str) -> bool { args.options.contains(name) }
 
-priv fn command_error(spec: CommandSpec, message: str) -> UsageError {
-    UsageError { message: "context ${spec.name}: ${message}" }
+priv fn usage(message: str) -> UsageError { UsageError { message: message.clone() } }
+
+priv fn command_error(command: CommandSpec, message: str) -> UsageError {
+    UsageError { message: "context ${command.name}: ${message}" }
 }
 
-priv fn find_option(spec: CommandSpec, given: str) -> Option<u64> {
-    for i in 0..spec.options.len() {
-        if spec.options[i].name == given { return .Some(i) }
-        if spec.options[i].short is .Some(short) {
-            if short == given { return .Some(i) }
-        }
+priv fn find_option(command: CommandSpec, given: str) -> Option<u64> {
+    for i in 0..command.options.len() {
+        if command.options[i].name == given { return .Some(i) }
+        if !command.options[i].short.is_empty() && command.options[i].short == given { return .Some(i) }
     }
     .None
 }
 
-/// The arguments after the command's own name.
-pub fn parse_args(spec: CommandSpec, args: Vec<str>) -> ParsedArgs needs { std.sys.Clock } fails { UsageError } {
+priv fn parse_command(command: CommandSpec, args: Vec<str>) -> ParsedArgs needs { std.sys.Clock } fails { UsageError } {
     let options = std.BTreeMap.new<str, str>()
-    let positionals: Vec<str> = Vec.new()
+    let positionals: Vec<str> = []
     let parse_options = true
 
-    loop (index: u64 = 0) {
+    loop (index: u64 = 1) {
         if index >= args.len() { break }
         let token = args[index].clone()
 
@@ -72,13 +53,13 @@ pub fn parse_args(spec: CommandSpec, args: Vec<str>) -> ParsedArgs needs { std.s
         let given: str = token[0..equals].clone()
         let inline: Option<str> = if equals < bytes.len() { .Some(token[equals + 1..token.len()].clone()) } else { .None }
 
-        let .Some(at) = find_option(spec, given) else { fail command_error(spec, "unknown option '${given}'") }
-        let name = spec.options[at].name.clone()
+        let .Some(at) = find_option(command, given) else { fail command_error(command, "unknown option '${given}'") }
+        let name = command.options[at].name.clone()
 
-        if options.contains(name) { fail command_error(spec, "option '${name}' may only be specified once") }
+        if options.contains(name) { fail command_error(command, "option '${name}' may only be specified once") }
 
-        if spec.options[at].value is .Flag {
-            if inline is .Some(_) { fail command_error(spec, "option '${name}' does not take a value") }
+        if command.options[at].value is .Flag {
+            if inline is .Some(_) { fail command_error(command, "option '${name}' does not take a value") }
             options.insert(name, "")
             continue(index + 1)
         }
@@ -90,22 +71,49 @@ pub fn parse_args(spec: CommandSpec, args: Vec<str>) -> ParsedArgs needs { std.s
         } else {
             ("", 1)
         }
-        if value.is_empty() { fail command_error(spec, "option '${name}' requires a value") }
-        let value = if spec.options[at].value is .Since {
-            try { parse_since(value)? } catch {
-                InvalidSince { message } => fail command_error(spec, message),
-            }
-        } else {
-            value
+        if value.is_empty() { fail command_error(command, "option '${name}' requires a value") }
+        let since = try { parse_since(value)? } catch {
+            InvalidSince { message } => fail command_error(command, message),
         }
-        options.insert(name, value)
+        options.insert(name, since)
         continue(index + used)
     }
 
-    if positionals.len() > spec.max_positionals {
-        let extra = positionals[spec.max_positionals].clone()
-        fail command_error(spec, "unexpected argument '${extra}'")
+    for index in 0..positionals.len() {
+        let value = positionals[index].clone()
+        if index >= command.arguments.len() { fail command_error(command, "unexpected argument '${value}'") }
+        let name = command.arguments[index].name.clone()
+        let choices = command.arguments[index].choices.clone()
+        if !choices.is_empty() && !choices.contains(value) {
+            let expected = std.text.join(choices, ", ")
+            fail command_error(command, "invalid value '${value}' for <${name}> (expected: ${expected})")
+        }
     }
 
-    ParsedArgs { options, positionals }
+    ParsedArgs { command: command.name.clone(), options, positionals }
+}
+
+/// `context` with no command: nothing but one `--help`.
+priv fn parse_root(args: Vec<str>) -> ParsedArgs fails { UsageError } {
+    let options = std.BTreeMap.new<str, str>()
+    for token in args {
+        if token != "--help" && token != "-h" {
+            let kind = if token.starts_with("-") { "option" } else { "argument" }
+            fail usage("context: unexpected ${kind} '${token}'")
+        }
+        if options.contains("--help") { fail usage("context: option '--help' may only be specified once") }
+        options.insert("--help", "")
+    }
+    ParsedArgs { command: "", options, positionals: [] }
+}
+
+/// Every argument after `context`.
+pub fn parse_args(args: Vec<str>) -> ParsedArgs needs { std.sys.Clock } fails { UsageError } {
+    if args.is_empty() || args[0] == "--help" || args[0] == "-h" { return parse_root(args)? }
+    let name = args[0].clone()
+    if name.starts_with("-") { fail usage("context: unknown option '${name}'") }
+    for command in commands() {
+        if command.name == name { return parse_command(command, args)? }
+    }
+    fail usage("context: unknown command '${name}'")
 }

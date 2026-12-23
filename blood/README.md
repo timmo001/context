@@ -1,9 +1,10 @@
 # context in Blood
 
-An experimental port of `context git` and `context stack` to Blood. The
-TypeScript version is the reference and the one that's installed; this one should
-print the same bytes for text, `--plain` and `--json`, with the same stderr and
-exit codes. No other command is ported.
+An experimental port of `context` to Blood: `git`, `stack`, `help` and
+`completions`, with the same argument parsing. `agent` and `mcp` aren't built
+yet: they say so and exit 1. The TypeScript version is the reference and the one
+that's installed; this one should print the same bytes for text, `--plain` and
+`--json`, with the same stderr and exit codes.
 
 It needs `blood` (0.0.19) on `PATH` and `git`. Pull requests are read with
 `gh api graphql`, only for remotes on github.com; a run that needs no pull request
@@ -22,15 +23,18 @@ mise run blood:test
 mise run blood:compare -- ~/repos/*/    # both builds of stack on each directory
 mise run blood:compare -- --command git ~/repos/*/
 mise run blood:compare -- --command git-pr ~/repos/context
+mise run blood:compare -- --command cli <a repository with no GitHub remote>
 ```
 
 `blood:compare` builds both versions, then runs each in every mode, including
-coloured text through `script`, and prints the first differing bytes.
+coloured text through `script`, and prints the first differing bytes. `cli` runs
+right and wrong argument lists, help and completions.
 
 ## Layout
 
 - `main.blood`: the command line.
-- `cli/`: argument parsing.
+- `cli/`: the one description of the command line (`spec.blood`), which help,
+  completions and argument parsing read.
 - `lib/`: what other commands will share: process running, text escaping and
   truncation, JSON, collation, colour, environment and paths.
 - `git/`: the port of `packages/effect-context/src/git/`.
