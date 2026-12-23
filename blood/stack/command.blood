@@ -1,0 +1,43 @@
+/// `context stack`: its arguments, help and output. Mirrors `commands/Context.ts`.
+namespace context.stack
+
+priv const HELP: str = "Usage: context stack [dir] [options]\n\nDetect a directory's tech stack deterministically from Git-listed files, with no LLM and no external tools: languages, package ecosystems, tooling, and frameworks.\nDesigned as a single command for agents to learn a project's stack, and as the shared producer for the stack_context MCP tool.\n\nModes:\n  (default)  Stack summary: languages, ecosystems, tooling, frameworks\n  --json     Emit the structured stack-context payload\n  --plain    Disable ANSI styling in text output\n\nOptions:\n  --json      Emit the structured payload instead of text\n  --plain     Disable ANSI styling in text output\n  --help, -h  Show this help message\n\nExamples:\n  context stack\n  context stack --plain\n  context stack --json\n  context stack ~/projects/app\n"
+
+priv const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000
+
+pub fn stack_command_spec() -> context.cli.CommandSpec {
+    let options: Vec<context.cli.OptionSpec> = Vec.new()
+    options.push(context.cli.OptionSpec { name: "--json", short: .None, takes_value: false })
+    options.push(context.cli.OptionSpec { name: "--plain", short: .None, takes_value: false })
+    options.push(context.cli.OptionSpec { name: "--help", short: .Some("-h"), takes_value: false })
+    context.cli.CommandSpec { name: "stack", options, max_positionals: 1 }
+}
+
+/// What `context stack` writes to stdout.
+pub fn run_stack(args: context.cli.ParsedArgs) -> std.bytes.Bytes needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if context.cli.has_option(args, "--help") {
+        let help = std.bytes.Bytes.new()
+        help.push_str(HELP)
+        return help
+    }
+
+    let timeout_ms = context.lib.env_non_negative_int("CONTEXT_COMMAND_TIMEOUT_MS", DEFAULT_COMMAND_TIMEOUT_MS)
+    let cwd = std.sys.Fs.resolve(".")?
+    let root = if args.positionals.len() > 0 && !args.positionals[0].is_empty() {
+        context.lib.resolve_path(cwd, args.positionals[0])
+    } else {
+        cwd
+    }
+    let data = detect(Options { root, timeout_ms })
+
+    if context.cli.has_option(args, "--json") {
+        let out = render_json(data)
+        out.push_byte('\n')
+        return out
+    }
+
+    let colour = !context.cli.has_option(args, "--plain") && !context.lib.no_color() && std.sys.Stdio.is_tty(1)
+    let out = render_text(data, context.lib.Styler { colour })
+    context.lib.replace_surrogates(mut out)
+    out
+}

@@ -1,0 +1,99 @@
+/// The snapshot both renderers format, and the caps on collecting and writing it.
+namespace context.stack
+
+pub const MAX_DEPTH: u64 = 12
+pub const MAX_FILES: u64 = 200_000
+pub const TOP_LOCATIONS: u64 = 4
+
+// Lengths of the lists the renderers write.
+pub const LANGUAGES: u64 = 40
+pub const LOCATIONS_PER_LANGUAGE: u64 = 8
+pub const ECOSYSTEMS: u64 = 40
+pub const TOOLING: u64 = 60
+pub const FRAMEWORKS: u64 = 60
+pub const MANIFESTS_PER_ECOSYSTEM: u64 = 12
+pub const EVIDENCE_PER_TOOL: u64 = 12
+pub const WARNINGS: u64 = 20
+pub const TRUNCATION_REASONS: u64 = 100
+pub const TEXT_MANIFESTS_PER_ECOSYSTEM: u64 = 6
+pub const TEXT_EVIDENCE_PER_TOOL: u64 = 8
+pub const OUTPUT_VALUE_BYTES: u64 = 256
+pub const JSON_OUTPUT_BYTES: u64 = 1_048_576
+pub const TEXT_OUTPUT_BYTES: u64 = 1_048_576
+
+// Caps on what is read and collected.
+pub const GIT_FILE_LIST_BYTES: u64 = 8_388_608
+pub const MANIFEST_BYTES: u64 = 1_048_576
+pub const MANIFEST_TOTAL_BYTES: u64 = 16_777_216
+pub const COLLECTED_MANIFESTS_PER_ECOSYSTEM: u64 = 128
+pub const COLLECTED_EVIDENCE_PER_TOOL: u64 = 64
+pub const COLLECTED_LOCATIONS_PER_LANGUAGE: u64 = 1_024
+
+pub struct Truncation {
+    pub reason: str,
+    pub limit: u64,
+    pub observed: Option<u64>,
+    pub omitted: Option<u64>,
+    pub subject: Option<str>,
+}
+
+pub struct Language {
+    pub name: str,
+    pub files: u64,
+    pub locations: Vec<str>,
+}
+
+pub struct Ecosystem {
+    pub name: str,
+    pub manifests: Vec<str>,
+}
+
+pub struct Tool {
+    pub name: str,
+    /// A set of the kind bits in `catalog.blood`.
+    pub kinds: u16,
+    pub evidence: Vec<Vec<u8>>,
+}
+
+pub struct Framework {
+    pub name: str,
+    pub via: str,
+}
+
+pub struct Snapshot {
+    pub root: str,
+    pub name: str,
+    pub scanned_files: u64,
+    pub truncations: Vec<Truncation>,
+    pub languages: Vec<Language>,
+    pub ecosystems: Vec<Ecosystem>,
+    pub tooling: Vec<Tool>,
+    pub frameworks: Vec<Framework>,
+    pub warnings: Vec<str>,
+}
+
+/// Records `entry`, folding it into one with the same reason, limit and subject.
+pub fn merge_truncation(mut list: Vec<Truncation>, move entry: Truncation) -> bool {
+    for i in 0..list.len() {
+        if list[i].reason == entry.reason && list[i].limit == entry.limit && list[i].subject == entry.subject {
+            if entry.observed is .Some(observed) {
+                list[i].observed = .Some(std.num.max(list[i].observed ?? 0, observed))
+            }
+            if entry.omitted is .Some(omitted) {
+                list[i].omitted = .Some((list[i].omitted ?? 0) + omitted)
+            }
+            return true
+        }
+    }
+    list.push(move entry)
+    false
+}
+
+pub fn has_truncation(list: Vec<Truncation>, entry: Truncation) -> bool {
+    for i in 0..list.len() {
+        if list[i].reason == entry.reason && list[i].limit == entry.limit && list[i].subject == entry.subject {
+            return true
+        }
+    }
+    false
+}

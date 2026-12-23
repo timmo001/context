@@ -1,0 +1,240 @@
+/// The bounded `--json` payload. Mirrors `renderJson.ts`, writing members in the order its
+/// objects hold them.
+namespace context.stack
+
+priv struct OutLanguage { name: Vec<u8>, files: u64, locations: Vec<Vec<u8>> }
+
+priv struct OutEcosystem { name: Vec<u8>, manifests: Vec<Vec<u8>> }
+
+priv struct OutTool { name: Vec<u8>, kinds: u16, evidence: Vec<Vec<u8>> }
+
+priv struct OutFramework { name: Vec<u8>, via: Vec<u8> }
+
+priv struct Payload {
+    root: Vec<u8>,
+    name: Vec<u8>,
+    scanned_files: u64,
+    truncations: Vec<Truncation>,
+    languages: Vec<OutLanguage>,
+    ecosystems: Vec<OutEcosystem>,
+    tooling: Vec<OutTool>,
+    frameworks: Vec<OutFramework>,
+    warnings: Vec<Vec<u8>>,
+}
+
+priv fn member(mut out: std.bytes.Bytes, name: str) {
+    let bytes = out.view_of()
+    if !bytes.is_empty() && bytes[bytes.len() - 1] != '{' { out.push_byte(',') }
+    context.lib.push_json_string(mut out, name)
+    out.push_byte(':')
+}
+
+priv fn separate(mut out: std.bytes.Bytes, index: u64) {
+    if index > 0 { out.push_byte(',') }
+}
+
+priv fn string_member(mut out: std.bytes.Bytes, name: str, value: [u8]) {
+    member(mut out, name)
+    context.lib.push_json_string(mut out, value)
+}
+
+priv fn number_member(mut out: std.bytes.Bytes, name: str, value: u64) {
+    member(mut out, name)
+    out.push_u64(value)
+}
+
+priv fn strings_member(mut out: std.bytes.Bytes, name: str, values: Vec<Vec<u8>>) {
+    member(mut out, name)
+    out.push_byte('[')
+    for i in 0..values.len() {
+        separate(mut out, i)
+        context.lib.push_json_string(mut out, values[i])
+    }
+    out.push_byte(']')
+}
+
+priv fn encode(payload: Payload) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    string_member(mut out, "root", payload.root)
+    string_member(mut out, "name", payload.name)
+    number_member(mut out, "scannedFiles", payload.scanned_files)
+
+    member(mut out, "truncations")
+    out.push_byte('[')
+    for i in 0..payload.truncations.len() {
+        separate(mut out, i)
+        out.push_byte('{')
+        string_member(mut out, "reason", payload.truncations[i].reason)
+        number_member(mut out, "limit", payload.truncations[i].limit)
+        if payload.truncations[i].observed is .Some(observed) { number_member(mut out, "observed", observed) }
+        if payload.truncations[i].omitted is .Some(omitted) { number_member(mut out, "omitted", omitted) }
+        if payload.truncations[i].subject is .Some(subject) { string_member(mut out, "subject", subject) }
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+
+    member(mut out, "languages")
+    out.push_byte('[')
+    for i in 0..payload.languages.len() {
+        separate(mut out, i)
+        out.push_byte('{')
+        string_member(mut out, "name", payload.languages[i].name)
+        number_member(mut out, "files", payload.languages[i].files)
+        strings_member(mut out, "locations", payload.languages[i].locations)
+        string_member(mut out, "confidence", "heuristic")
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+
+    member(mut out, "ecosystems")
+    out.push_byte('[')
+    for i in 0..payload.ecosystems.len() {
+        separate(mut out, i)
+        out.push_byte('{')
+        string_member(mut out, "name", payload.ecosystems[i].name)
+        strings_member(mut out, "manifests", payload.ecosystems[i].manifests)
+        string_member(mut out, "confidence", "authoritative")
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+
+    member(mut out, "tooling")
+    out.push_byte('[')
+    for i in 0..payload.tooling.len() {
+        separate(mut out, i)
+        out.push_byte('{')
+        string_member(mut out, "name", payload.tooling[i].name)
+        member(mut out, "kinds")
+        out.push_byte('[')
+        let written: u64 = 0
+        for bit in 0..KIND_NAMES.len() {
+            if (payload.tooling[i].kinds & (1u16 << bit.to_u16())) != 0 {
+                separate(mut out, written)
+                context.lib.push_json_string(mut out, KIND_NAMES[bit])
+                written += 1
+            }
+        }
+        out.push_byte(']')
+        strings_member(mut out, "evidence", payload.tooling[i].evidence)
+        string_member(mut out, "confidence", "authoritative")
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+
+    member(mut out, "frameworks")
+    out.push_byte('[')
+    for i in 0..payload.frameworks.len() {
+        separate(mut out, i)
+        out.push_byte('{')
+        string_member(mut out, "name", payload.frameworks[i].name)
+        string_member(mut out, "via", payload.frameworks[i].via)
+        string_member(mut out, "confidence", "authoritative")
+        out.push_byte('}')
+    }
+    out.push_byte(']')
+
+    strings_member(mut out, "warnings", payload.warnings)
+    out.push_byte('}')
+    out
+}
+
+priv fn cut(value: [u8]) -> Vec<u8> {
+    let escaped = context.lib.escape_controls(value)
+    let len = context.lib.truncated_len(escaped.view_of(), OUTPUT_VALUE_BYTES)
+    let out = std.bytes.Bytes.with_capacity(len)
+    out.push_bytes(escaped.view_of()[0..len])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The payload as one line of JSON, without the newline.
+pub fn render_json(data: Snapshot) -> std.bytes.Bytes {
+    let truncations = output_truncations(data.truncations)
+
+    let languages: Vec<OutLanguage> = Vec.new()
+    for i in 0..cap_count(data.languages.len(), LANGUAGES, "languagesOutput", mut truncations, .None) {
+        let name = output_value(data.languages[i].name, mut truncations)
+        let subject = std.text.from_utf8_lossy(name)
+        let locations: Vec<Vec<u8>> = Vec.new()
+        for j in 0..cap_count(data.languages[i].locations.len(), LOCATIONS_PER_LANGUAGE, "languageLocationsOutput", mut truncations, .Some(subject.clone())) {
+            locations.push(output_value(data.languages[i].locations[j], mut truncations))
+        }
+        languages.push(OutLanguage { name, files: data.languages[i].files, locations })
+    }
+
+    let ecosystems: Vec<OutEcosystem> = Vec.new()
+    for i in 0..cap_count(data.ecosystems.len(), ECOSYSTEMS, "ecosystemsOutput", mut truncations, .None) {
+        let name = output_value(data.ecosystems[i].name, mut truncations)
+        let subject = std.text.from_utf8_lossy(name)
+        let manifests: Vec<Vec<u8>> = Vec.new()
+        for j in 0..cap_count(data.ecosystems[i].manifests.len(), MANIFESTS_PER_ECOSYSTEM, "ecosystemManifestOutput", mut truncations, .Some(subject.clone())) {
+            manifests.push(output_value(data.ecosystems[i].manifests[j], mut truncations))
+        }
+        ecosystems.push(OutEcosystem { name, manifests })
+    }
+
+    let tooling: Vec<OutTool> = Vec.new()
+    for i in 0..cap_count(data.tooling.len(), TOOLING, "toolingOutput", mut truncations, .None) {
+        let name = output_value(data.tooling[i].name, mut truncations)
+        let subject = std.text.from_utf8_lossy(name)
+        let evidence: Vec<Vec<u8>> = Vec.new()
+        for j in 0..cap_count(data.tooling[i].evidence.len(), EVIDENCE_PER_TOOL, "toolingEvidenceOutput", mut truncations, .Some(subject.clone())) {
+            evidence.push(output_value(data.tooling[i].evidence[j], mut truncations))
+        }
+        tooling.push(OutTool { name, kinds: data.tooling[i].kinds, evidence })
+    }
+
+    let frameworks: Vec<OutFramework> = Vec.new()
+    for i in 0..cap_count(data.frameworks.len(), FRAMEWORKS, "frameworksOutput", mut truncations, .None) {
+        let name = output_value(data.frameworks[i].name, mut truncations)
+        frameworks.push(OutFramework { name, via: output_value(data.frameworks[i].via, mut truncations) })
+    }
+
+    let warnings: Vec<Vec<u8>> = Vec.new()
+    for i in 0..cap_count(data.warnings.len(), WARNINGS, "warnings", mut truncations, .None) {
+        warnings.push(output_value(data.warnings[i], mut truncations))
+    }
+
+    let root = output_value(data.root, mut truncations)
+    let name = output_value(data.name, mut truncations)
+    let payload = Payload {
+        root,
+        name,
+        scanned_files: data.scanned_files,
+        truncations: capped_truncations(truncations),
+        languages,
+        ecosystems,
+        tooling,
+        frameworks,
+        warnings,
+    }
+    let rendered = encode(payload)
+    let observed = rendered.len()
+    if observed <= JSON_OUTPUT_BYTES { return rendered }
+
+    let _ = merge_truncation(mut truncations, Truncation { reason: "jsonOutputBytes", limit: JSON_OUTPUT_BYTES, observed: .Some(observed), omitted: .Some(observed - JSON_OUTPUT_BYTES), subject: .None })
+    let dropped: [(str, u64); 5] = [
+        ("languagesOutput", payload.languages.len()),
+        ("ecosystemsOutput", payload.ecosystems.len()),
+        ("toolingOutput", payload.tooling.len()),
+        ("frameworksOutput", payload.frameworks.len()),
+        ("warnings", payload.warnings.len()),
+    ]
+    for i in 0..dropped.len() {
+        let count = dropped[i].1
+        if count > 0 {
+            let _ = merge_truncation(mut truncations, Truncation { reason: dropped[i].0.clone(), limit: 0, observed: .Some(count), omitted: .Some(count), subject: .None })
+        }
+    }
+    encode(Payload {
+        root: cut(data.root),
+        name: cut(data.name),
+        scanned_files: data.scanned_files,
+        truncations: capped_truncations(truncations),
+        languages: Vec.new(),
+        ecosystems: Vec.new(),
+        tooling: Vec.new(),
+        frameworks: Vec.new(),
+        warnings: Vec.new(),
+    })
+}

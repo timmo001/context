@@ -1,0 +1,17 @@
+/// Node's `path.resolve` against an absolute base: lexical, so symbolic links stay as written.
+namespace context.lib
+
+pub fn resolve_path(base: str, path: str) -> str {
+    let joined: str = if path.starts_with("/") { path.clone() } else { "${base}/${path}" }
+    let segments: Vec<str> = Vec.new()
+    for segment in std.text.split(joined, "/") {
+        if segment.is_empty() || segment == "." { continue }
+        if segment == ".." {
+            segments.truncate(if segments.is_empty() { 0 } else { segments.len() - 1 })
+            continue
+        }
+        segments.push(segment.clone())
+    }
+    let resolved = std.text.join(segments, "/")
+    "/${resolved}"
+}

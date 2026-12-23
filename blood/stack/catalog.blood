@@ -1,0 +1,295 @@
+/// What is detected from which names. Mirrors `catalog.ts`.
+namespace context.stack
+
+// Tool kinds as bits, in the order their names sort.
+pub const BUILD_TOOL: u16 = 1
+pub const FORMATTER: u16 = 2
+pub const GIT_HOOK: u16 = 4
+pub const LINTER: u16 = 8
+pub const PACKAGE_MANAGER: u16 = 16
+pub const RELEASE_TOOL: u16 = 32
+pub const TASK_RUNNER: u16 = 64
+pub const TEST_RUNNER: u16 = 128
+
+/// Every kind name, by bit position.
+pub const KIND_NAMES: [str; 8] = ["build tool", "formatter", "git hook", "linter", "package manager", "release tool", "task runner", "test runner"]
+
+/// The order the text output groups tools in.
+pub const KIND_ORDER: [u16; 8] = [PACKAGE_MANAGER, TASK_RUNNER, LINTER, FORMATTER, BUILD_TOOL, TEST_RUNNER, GIT_HOOK, RELEASE_TOOL]
+
+pub const PARSED_ECOSYSTEMS: [str; 3] = ["go", "cargo", "python"]
+
+pub struct Rule {
+    pub name: str,
+    pub kinds: u16,
+}
+
+priv fn rule(name: str, kinds: u16) -> Option<Rule> { .Some(Rule { name: name.clone(), kinds }) }
+
+/// Directory names whose files are skipped.
+pub fn is_ignored_dir(name: [u8]) -> bool {
+    for dir in [".git", "node_modules", "bower_components", "vendor", "dist", "build", "out", ".next", ".nuxt", ".astro", ".output", ".svelte-kit", ".turbo", ".cache", ".parcel-cache", "target", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache", ".gradle", ".idea", ".vscode-test", "coverage", ".terraform", "Pods"] {
+        if std.bytes.eq(name, dir) { return true }
+    }
+    false
+}
+
+/// The language of a lower-cased extension.
+pub fn extension_language(extension: str) -> Option<str> {
+    let language: str = match extension {
+        ".ts" | ".mts" | ".cts" | ".tsx" => "TypeScript",
+        ".js" | ".mjs" | ".cjs" | ".jsx" => "JavaScript",
+        ".py" | ".pyi" => "Python",
+        ".go" => "Go",
+        ".rs" => "Rust",
+        ".rb" => "Ruby",
+        ".php" => "PHP",
+        ".java" => "Java",
+        ".kt" | ".kts" => "Kotlin",
+        ".swift" => "Swift",
+        ".scala" => "Scala",
+        ".dart" => "Dart",
+        ".ex" | ".exs" => "Elixir",
+        ".clj" => "Clojure",
+        ".hs" => "Haskell",
+        ".ml" => "OCaml",
+        ".jl" => "Julia",
+        ".r" => "R",
+        ".c" | ".h" => "C",
+        ".cc" | ".cpp" | ".cxx" | ".hpp" | ".hh" => "C++",
+        ".cs" => "C#",
+        ".sh" | ".bash" | ".zsh" | ".fish" => "Shell",
+        ".ps1" => "PowerShell",
+        ".zig" => "Zig",
+        ".lua" => "Lua",
+        ".nix" => "Nix",
+        ".sql" => "SQL",
+        ".tf" => "Terraform",
+        ".vue" => "Vue",
+        ".svelte" => "Svelte",
+        ".astro" => "Astro",
+        ".css" => "CSS",
+        ".scss" => "SCSS",
+        ".less" => "Less",
+        ".html" => "HTML",
+        ".md" => "Markdown",
+        ".mdx" => "MDX",
+        ".json" => "JSON",
+        ".yml" | ".yaml" => "YAML",
+        ".toml" => "TOML",
+        _ => return .None,
+    }
+    .Some(language)
+}
+
+/// Languages known by the whole filename.
+pub fn filename_language(name: str) -> Option<str> {
+    let language: str = match name {
+        "Dockerfile" | "Containerfile" => "Dockerfile",
+        "Makefile" => "Makefile",
+        "CMakeLists.txt" => "CMake",
+        "Justfile" | "justfile" => "Just",
+        _ => return .None,
+    }
+    .Some(language)
+}
+
+pub fn manifest_ecosystem(name: str) -> Option<str> {
+    let eco: str = match name {
+        "package.json" => "npm",
+        "go.mod" => "go",
+        "Cargo.toml" => "cargo",
+        "pyproject.toml" | "requirements.txt" | "setup.py" | "Pipfile" => "python",
+        "composer.json" => "composer",
+        "Gemfile" => "rubygems",
+        "pom.xml" => "maven",
+        "build.gradle" | "build.gradle.kts" => "gradle",
+        "pubspec.yaml" => "pub",
+        "mix.exs" => "hex",
+        "Package.swift" => "swiftpm",
+        _ => return .None,
+    }
+    .Some(eco)
+}
+
+pub fn lockfile_tool(name: str) -> Option<Rule> {
+    match name {
+        "bun.lock" | "bun.lockb" => rule("Bun", PACKAGE_MANAGER),
+        "pnpm-lock.yaml" => rule("pnpm", PACKAGE_MANAGER),
+        "package-lock.json" | "npm-shrinkwrap.json" => rule("npm", PACKAGE_MANAGER),
+        "yarn.lock" => rule("Yarn", PACKAGE_MANAGER),
+        "Cargo.lock" => rule("Cargo", PACKAGE_MANAGER),
+        "go.sum" => rule("Go modules", PACKAGE_MANAGER),
+        "poetry.lock" => rule("Poetry", PACKAGE_MANAGER),
+        "uv.lock" => rule("uv", PACKAGE_MANAGER),
+        "Pipfile.lock" => rule("Pipenv", PACKAGE_MANAGER),
+        "composer.lock" => rule("Composer", PACKAGE_MANAGER),
+        "Gemfile.lock" => rule("Bundler", PACKAGE_MANAGER),
+        "pubspec.lock" => rule("pub", PACKAGE_MANAGER),
+        "mix.lock" => rule("Mix", PACKAGE_MANAGER),
+        "Package.resolved" => rule("Swift Package Manager", PACKAGE_MANAGER),
+        _ => .None,
+    }
+}
+
+/// Manifests that also name a package manager outside npm.
+pub fn manifest_tool(name: str) -> Option<Rule> {
+    match name {
+        "go.mod" => rule("Go modules", PACKAGE_MANAGER),
+        "Cargo.toml" => rule("Cargo", PACKAGE_MANAGER),
+        "composer.json" => rule("Composer", PACKAGE_MANAGER),
+        "Gemfile" => rule("Bundler", PACKAGE_MANAGER),
+        "pubspec.yaml" => rule("pub", PACKAGE_MANAGER),
+        "mix.exs" => rule("Mix", PACKAGE_MANAGER),
+        "Package.swift" => rule("Swift Package Manager", PACKAGE_MANAGER),
+        _ => .None,
+    }
+}
+
+pub fn config_tool(name: str) -> Option<Rule> {
+    match name {
+        "biome.json" | "biome.jsonc" => rule("Biome", LINTER | FORMATTER),
+        ".eslintrc" | ".eslintrc.cjs" | ".eslintrc.js" | ".eslintrc.json" | ".eslintrc.yaml" | ".eslintrc.yml" | "eslint.config.cjs" | "eslint.config.js" | "eslint.config.mjs" | "eslint.config.ts" => rule("ESLint", LINTER),
+        ".oxlintrc.json" => rule("oxlint", LINTER),
+        ".stylelintrc" | ".stylelintrc.cjs" | ".stylelintrc.js" | ".stylelintrc.json" => rule("Stylelint", LINTER),
+        ".golangci.yml" | ".golangci.yaml" => rule("golangci-lint", LINTER),
+        "ruff.toml" | ".ruff.toml" => rule("Ruff", LINTER | FORMATTER),
+        "clippy.toml" | ".clippy.toml" => rule("Clippy", LINTER),
+        "rustfmt.toml" | ".rustfmt.toml" => rule("rustfmt", FORMATTER),
+        ".prettierrc" | ".prettierrc.cjs" | ".prettierrc.js" | ".prettierrc.json" | ".prettierrc.mjs" | ".prettierrc.yaml" | ".prettierrc.yml" | "prettier.config.cjs" | "prettier.config.js" | "prettier.config.mjs" => rule("Prettier", FORMATTER),
+        "dprint.json" | "dprint.jsonc" => rule("dprint", FORMATTER),
+        "mise.toml" | ".mise.toml" | "mise.yaml" | "mise.yml" => rule("mise", TASK_RUNNER),
+        "Justfile" | "justfile" => rule("just", TASK_RUNNER),
+        "Makefile" => rule("make", TASK_RUNNER),
+        "Taskfile.yml" | "Taskfile.yaml" => rule("Task", TASK_RUNNER),
+        "lefthook.yml" | "lefthook.yaml" => rule("Lefthook", GIT_HOOK),
+        "commitlint.config.cjs" | "commitlint.config.js" | "commitlint.config.mjs" | "commitlint.config.ts" => rule("commitlint", GIT_HOOK),
+        ".releaserc" | ".releaserc.json" | ".releaserc.yaml" | ".releaserc.yml" | ".releaserc.js" | ".releaserc.cjs" | "release.config.js" | "release.config.cjs" => rule("semantic-release", RELEASE_TOOL),
+        "release-please-config.json" => rule("release-please", RELEASE_TOOL),
+        ".changeset/config.json" => rule("Changesets", RELEASE_TOOL),
+        "turbo.json" => rule("Turborepo", TASK_RUNNER),
+        "nx.json" => rule("Nx", TASK_RUNNER),
+        "vite.config.cjs" | "vite.config.js" | "vite.config.mjs" | "vite.config.ts" => rule("Vite", BUILD_TOOL),
+        "webpack.config.cjs" | "webpack.config.js" | "webpack.config.mjs" => rule("webpack", BUILD_TOOL),
+        "rollup.config.cjs" | "rollup.config.js" | "rollup.config.mjs" | "rollup.config.ts" => rule("Rollup", BUILD_TOOL),
+        "tsup.config.ts" | "tsup.config.js" => rule("tsup", BUILD_TOOL),
+        "vitest.config.cjs" | "vitest.config.js" | "vitest.config.mjs" | "vitest.config.ts" => rule("Vitest", TEST_RUNNER),
+        "jest.config.cjs" | "jest.config.js" | "jest.config.mjs" | "jest.config.ts" => rule("Jest", TEST_RUNNER),
+        "playwright.config.ts" | "playwright.config.js" => rule("Playwright", TEST_RUNNER),
+        "cypress.config.ts" | "cypress.config.js" => rule("Cypress", TEST_RUNNER),
+        _ => .None,
+    }
+}
+
+pub fn npm_tool(dependency: str) -> Option<Rule> {
+    match dependency {
+        "bun" => rule("Bun", PACKAGE_MANAGER),
+        "pnpm" => rule("pnpm", PACKAGE_MANAGER),
+        "yarn" => rule("Yarn", PACKAGE_MANAGER),
+        "npm" => rule("npm", PACKAGE_MANAGER),
+        "eslint" => rule("ESLint", LINTER),
+        "oxlint" => rule("oxlint", LINTER),
+        "@biomejs/biome" => rule("Biome", LINTER | FORMATTER),
+        "stylelint" => rule("Stylelint", LINTER),
+        "prettier" => rule("Prettier", FORMATTER),
+        "dprint" => rule("dprint", FORMATTER),
+        "lefthook" => rule("Lefthook", GIT_HOOK),
+        "lint-staged" => rule("lint-staged", GIT_HOOK),
+        "@commitlint/cli" => rule("commitlint", GIT_HOOK),
+        "semantic-release" => rule("semantic-release", RELEASE_TOOL),
+        "release-please" => rule("release-please", RELEASE_TOOL),
+        "@changesets/cli" => rule("Changesets", RELEASE_TOOL),
+        "mise" => rule("mise", TASK_RUNNER),
+        "just" => rule("just", TASK_RUNNER),
+        "turbo" => rule("Turborepo", TASK_RUNNER),
+        "nx" => rule("Nx", TASK_RUNNER),
+        "vite" => rule("Vite", BUILD_TOOL),
+        "webpack" => rule("webpack", BUILD_TOOL),
+        "rollup" => rule("Rollup", BUILD_TOOL),
+        "esbuild" => rule("esbuild", BUILD_TOOL),
+        "tsup" => rule("tsup", BUILD_TOOL),
+        "parcel" => rule("Parcel", BUILD_TOOL),
+        "vitest" => rule("Vitest", TEST_RUNNER),
+        "jest" => rule("Jest", TEST_RUNNER),
+        "playwright" | "@playwright/test" => rule("Playwright", TEST_RUNNER),
+        "cypress" => rule("Cypress", TEST_RUNNER),
+        _ => .None,
+    }
+}
+
+/// The rule for the name before `@` in `package.json`'s `packageManager`.
+pub fn package_manager_field_tool(name: str) -> Option<Rule> {
+    match name {
+        "bun" => rule("Bun", PACKAGE_MANAGER),
+        "npm" => rule("npm", PACKAGE_MANAGER),
+        "pnpm" => rule("pnpm", PACKAGE_MANAGER),
+        "yarn" => rule("Yarn", PACKAGE_MANAGER),
+        _ => .None,
+    }
+}
+
+/// Tools named by a dependency outside npm.
+pub fn dependency_tool(eco: str, dependency: str) -> Option<Rule> {
+    if eco != "python" { return .None }
+    match dependency {
+        "pytest" => rule("pytest", TEST_RUNNER),
+        "ruff" => rule("Ruff", LINTER | FORMATTER),
+        "black" => rule("Black", FORMATTER),
+        _ => .None,
+    }
+}
+
+pub fn framework(eco: str, dependency: str) -> Option<str> {
+    let name: str = match eco {
+        "npm" => match dependency {
+            "astro" => "Astro",
+            "@astrojs/starlight" => "Starlight",
+            "next" => "Next.js",
+            "nuxt" => "Nuxt",
+            "@remix-run/react" => "Remix",
+            "react" => "React",
+            "vue" => "Vue",
+            "svelte" => "Svelte",
+            "@sveltejs/kit" => "SvelteKit",
+            "solid-js" => "SolidJS",
+            "@angular/core" => "Angular",
+            "lit" => "Lit",
+            "effect" => "Effect",
+            "@opentui/core" => "OpenTUI",
+            "ink" => "Ink",
+            "express" => "Express",
+            "fastify" => "Fastify",
+            "@nestjs/core" => "NestJS",
+            "hono" => "Hono",
+            "tailwindcss" => "Tailwind CSS",
+            "electron" => "Electron",
+            "@tauri-apps/api" => "Tauri",
+            _ => return .None,
+        },
+        "python" => match dependency {
+            "django" => "Django",
+            "flask" => "Flask",
+            "fastapi" => "FastAPI",
+            "homeassistant" => "Home Assistant",
+            "pytest" => "pytest",
+            _ => return .None,
+        },
+        "go" => match dependency {
+            "github.com/spf13/cobra" => "Cobra",
+            "github.com/gin-gonic/gin" => "Gin",
+            "github.com/labstack/echo" => "Echo",
+            "github.com/gofiber/fiber" => "Fiber",
+            "github.com/charmbracelet/bubbletea" => "Bubble Tea",
+            _ => return .None,
+        },
+        "cargo" => match dependency {
+            "tokio" => "Tokio",
+            "actix-web" => "Actix Web",
+            "axum" => "Axum",
+            "serde" => "Serde",
+            _ => return .None,
+        },
+        _ => return .None,
+    }
+    .Some(name)
+}

@@ -1,0 +1,243 @@
+/// Reading and writing JSON as `JSON.parse` and `JSON.stringify` do: any depth, and lone
+/// surrogates kept. `std.json` caps the depth and replaces them.
+namespace context.lib
+
+/// The text isn't what was asked for.
+pub struct BadJson {}
+
+/// Past the whitespace JSON allows.
+pub fn json_space(s: [u8], at: u64) -> u64 {
+    loop (i: u64 = at) {
+        if i >= s.len() || !(s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') { break i }
+        continue(i + 1)
+    }
+}
+
+/// Past `want` and the whitespace around it.
+pub fn json_expect(s: [u8], mut at: u64, want: u8) fails { BadJson } {
+    at = json_space(s, at)
+    if at >= s.len() || s[at] != want { fail BadJson {} }
+    at = json_space(s, at + 1)
+}
+
+/// Whether `want` is next, taking it and the whitespace after it when it is.
+pub fn json_take(s: [u8], mut at: u64, want: u8) -> bool {
+    at = json_space(s, at)
+    if at < s.len() && s[at] == want {
+        at = json_space(s, at + 1)
+        true
+    } else {
+        false
+    }
+}
+
+priv fn hex4(s: [u8], at: u64) -> u32 fails { BadJson } {
+    if at + 4 > s.len() { fail BadJson {} }
+    let value: u32 = 0
+    for i in at..at + 4 {
+        let b = s[i]
+        let digit = if b >= '0' && b <= '9' {
+            b - '0'
+        } else if b >= 'a' && b <= 'f' {
+            b - 'a' + 10
+        } else if b >= 'A' && b <= 'F' {
+            b - 'A' + 10
+        } else {
+            fail BadJson {}
+        }
+        value = (value << 4) | digit.to_u32()
+    }
+    value
+}
+
+priv fn push_wtf8(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xC0 | (c >> 6)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else if c < 0x10000 {
+        out.push_byte((0xE0 | (c >> 12)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    } else {
+        out.push_byte((0xF0 | (c >> 18)).to_u8())
+        out.push_byte((0x80 | ((c >> 12) & 0x3F)).to_u8())
+        out.push_byte((0x80 | ((c >> 6) & 0x3F)).to_u8())
+        out.push_byte((0x80 | (c & 0x3F)).to_u8())
+    }
+}
+
+/// Reads the string that starts at `at`, decoded as WTF-8.
+pub fn json_string(s: [u8], mut at: u64) -> Vec<u8> fails { BadJson } {
+    if at >= s.len() || s[at] != '"' { fail BadJson {} }
+    let out = std.bytes.Bytes.new()
+    at = loop (i: u64 = at + 1) {
+        if i >= s.len() || s[i] < 0x20 { fail BadJson {} }
+        let b = s[i]
+        if b == '"' { break i + 1 }
+        if b != '\\' {
+            out.push_byte(b)
+            continue(i + 1)
+        }
+        if i + 1 >= s.len() { fail BadJson {} }
+        let e = s[i + 1]
+        if e == 'u' {
+            let unit = hex4(s, i + 2)?
+            if unit >= 0xD800 && unit <= 0xDBFF && i + 7 < s.len() && s[i + 6] == '\\' && s[i + 7] == 'u' {
+                let low = hex4(s, i + 8)?
+                if low >= 0xDC00 && low <= 0xDFFF {
+                    push_wtf8(mut out, 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+                    continue(i + 12)
+                }
+            }
+            push_wtf8(mut out, unit)
+            continue(i + 6)
+        }
+        let plain: u8 = if e == '"' || e == '\\' || e == '/' {
+            e
+        } else if e == 'b' {
+            8
+        } else if e == 'f' {
+            12
+        } else if e == 'n' {
+            '\n'
+        } else if e == 'r' {
+            '\r'
+        } else if e == 't' {
+            '\t'
+        } else {
+            fail BadJson {}
+        }
+        out.push_byte(plain)
+        continue(i + 2)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn digits(s: [u8], at: u64) -> u64 {
+    loop (i: u64 = at) {
+        if i >= s.len() || s[i] < '0' || s[i] > '9' { break i }
+        continue(i + 1)
+    }
+}
+
+/// Past the number at `at`, clearing `finite` when it overflows to infinity.
+priv fn json_number(s: [u8], mut at: u64, mut finite: bool) fails { BadJson } {
+    let start = at
+    let first = if s[at] == '-' { at + 1 } else { at }
+    if first >= s.len() || s[first] < '0' || s[first] > '9' { fail BadJson {} }
+    let end = if s[first] == '0' { first + 1 } else { digits(s, first) }
+    let fraction = if end < s.len() && s[end] == '.' {
+        let stop = digits(s, end + 1)
+        if stop == end + 1 { fail BadJson {} }
+        stop
+    } else {
+        end
+    }
+    let stop = if fraction < s.len() && (s[fraction] == 'e' || s[fraction] == 'E') {
+        let sign = fraction + 1
+        let from = if sign < s.len() && (s[sign] == '+' || s[sign] == '-') { sign + 1 } else { sign }
+        let exponent_end = digits(s, from)
+        if exponent_end == from { fail BadJson {} }
+        exponent_end
+    } else {
+        fraction
+    }
+    // Only a long integer part or an exponent can reach infinity.
+    if stop - start > 300 || stop != fraction {
+        let value = std.num.parse_f64(std.text.from_utf8_lossy(s[start..stop])) catch { std.Malformed { .. } => std.f64.MAX * 2.0 }
+        if !value.is_finite() { finite = false }
+    }
+    at = stop
+}
+
+priv fn literal(s: [u8], mut at: u64, word: str) fails { BadJson } {
+    let want: [u8] = word
+    if at + want.len() > s.len() || !std.bytes.eq(s[at..at + want.len()], want) { fail BadJson {} }
+    at += want.len()
+}
+
+/// Checks and passes over the value at `at`, at any depth. Clears `finite` when it holds a
+/// number too large for a double.
+pub fn json_skip(s: [u8], mut at: u64, mut finite: bool) fails { BadJson } {
+    let open: Vec<u8> = Vec.new()
+    loop {
+        at = json_space(s, at)
+        if at >= s.len() { fail BadJson {} }
+        let b = s[at]
+        if b == '{' {
+            at = json_space(s, at + 1)
+            if !json_take(s, mut at, '}') {
+                open.push('}')
+                let _ = json_string(s, mut at)?
+                json_expect(s, mut at, ':')?
+                continue
+            }
+        } else if b == '[' {
+            at = json_space(s, at + 1)
+            if !json_take(s, mut at, ']') {
+                open.push(']')
+                continue
+            }
+        } else if b == '"' {
+            let _ = json_string(s, mut at)?
+        } else if b == 't' {
+            literal(s, mut at, "true")?
+        } else if b == 'f' {
+            literal(s, mut at, "false")?
+        } else if b == 'n' {
+            literal(s, mut at, "null")?
+        } else {
+            json_number(s, mut at, mut finite)?
+        }
+        // Close what this value completes, up to the next value or the end.
+        let more = loop {
+            if open.is_empty() { break false }
+            let close = open[open.len() - 1]
+            if json_take(s, mut at, ',') {
+                if close == '}' {
+                    let _ = json_string(s, mut at)?
+                    json_expect(s, mut at, ':')?
+                }
+                break true
+            }
+            json_expect(s, mut at, close)?
+            let _ = open.pop() ?? 0
+        }
+        if !more { return }
+    }
+}
+
+/// Appends `value` (WTF-8) as `JSON.stringify` writes a string.
+pub fn push_json_string(mut out: std.bytes.Bytes, value: [u8]) {
+    out.push_byte('"')
+    loop (i: u64 = 0) {
+        if i >= value.len() { break }
+        let b = value[i]
+        if b == '"' || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else if b == 8 {
+            out.push_str("\\b")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == 12 {
+            out.push_str("\\f")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b < 0x20 {
+            push_unicode_escape(mut out, b.to_u32())
+        } else if b == 0xED && i + 2 < value.len() && value[i + 1] >= 0xA0 {
+            let (c, _) = code_point(value, i)
+            push_unicode_escape(mut out, c)
+            continue(i + 3)
+        } else {
+            out.push_byte(b)
+        }
+        continue(i + 1)
+    }
+    out.push_byte('"')
+}

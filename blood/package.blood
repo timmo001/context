@@ -1,0 +1,5 @@
+Package {
+    name: "context"
+    entry: "context.main"
+    deps: [Dep { name: "toml", source: .Blood }]
+}

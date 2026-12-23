@@ -1,0 +1,207 @@
+/// The literal dependency lists in a `setup.py`'s `setup()` call, read without running it.
+namespace context.stack
+
+priv struct StringList {
+    values: Vec<str>,
+    end: u64,
+}
+
+priv fn is_at(s: [u8], at: u64, want: u8) -> bool { at < s.len() && s[at] == want }
+
+priv fn has_word(s: [u8], at: u64, word: str) -> bool {
+    let want: [u8] = word
+    at + want.len() <= s.len() && std.bytes.eq(s[at..at + want.len()], want)
+}
+
+/// Whether `^` matches at `at` with the `m` flag.
+priv fn at_line_start(s: [u8], at: u64) -> bool {
+    if at == 0 { return true }
+    let before = s[at - 1]
+    before == '\n' || before == '\r' || (at >= 3 && s[at - 3] == 0xE2 && s[at - 2] == 0x80 && (before == 0xA8 || before == 0xA9))
+}
+
+/// Past Python whitespace and comments, stopping at `end`.
+priv fn skip_python_space(s: [u8], start: u64, end: u64) -> u64 {
+    loop (i: u64 = start) {
+        if i >= end { break i }
+        let n = context.lib.space_len(s, i)
+        if n > 0 { continue(i + n) }
+        if s[i] == '#' {
+            let newline = std.bytes.find_byte(s, i + 1, s.len(), '\n')
+            continue(if newline >= s.len() || newline >= end { end } else { newline + 1 })
+        }
+        break i
+    }
+}
+
+priv fn string_list(s: [u8], start: u64, end: u64) -> Option<StringList> {
+    if !is_at(s, start, '[') { return .None }
+    let values: Vec<str> = Vec.new()
+    loop (i: u64 = start + 1) {
+        if i >= end { break .None }
+        let at = skip_python_space(s, i, end)
+        if is_at(s, at, ']') { break .Some(StringList { values: values.clone(), end: at + 1 }) }
+        if at >= s.len() || (s[at] != '"' && s[at] != '\'') { break .None }
+        let quote = s[at]
+        if is_at(s, at + 1, quote) && is_at(s, at + 2, quote) { break .None }
+        let value = std.bytes.Bytes.new()
+        let closed = loop (j: u64 = at + 1) {
+            if j >= end { break Option<u64>.None }
+            let b = s[j]
+            if b == '\\' {
+                if j + 1 >= s.len() { break .None }
+                value.push_byte(s[j + 1])
+                continue(j + 2)
+            }
+            if b == quote { break .Some(j + 1) }
+            if b == '\n' || b == '\r' { break .None }
+            value.push_byte(b)
+            continue(j + 1)
+        }
+        let .Some(after) = closed else { break .None }
+        values.push(std.text.from_utf8_lossy(value.view_of()))
+        let next = skip_python_space(s, after, end)
+        if is_at(s, next, ',') { continue(next + 1) }
+        if is_at(s, next, ']') { break .Some(StringList { values: values.clone(), end: next + 1 }) }
+        break .None
+    }
+}
+
+/// The index of the delimiter that closes the one at `start`, past strings and comments.
+priv fn closing(s: [u8], start: u64, open: u8, close: u8) -> Option<u64> {
+    let depth: i64 = 0
+    let quote: u8 = 0
+    loop (i: u64 = start) {
+        if i >= s.len() { break .None }
+        let b = s[i]
+        if quote != 0 {
+            if b == '\\' { continue(i + 2) }
+            if b == quote { quote = 0 }
+            continue(i + 1)
+        }
+        if b == '"' || b == '\'' {
+            quote = b
+            continue(i + 1)
+        }
+        if b == '#' {
+            let newline = std.bytes.find_byte(s, i + 1, s.len(), '\n')
+            if newline >= s.len() { break .None }
+            continue(newline + 1)
+        }
+        if b == open { depth += 1 }
+        if b == close {
+            depth -= 1
+            if depth == 0 { break .Some(i) }
+        }
+        continue(i + 1)
+    }
+}
+
+/// The `(` of the first line that starts a `setup(` or `setuptools.setup(` call.
+priv fn setup_call(s: [u8]) -> Option<u64> {
+    loop (i: u64 = 0) {
+        if i >= s.len() { break .None }
+        if !at_line_start(s, i) { continue(i + 1) }
+        let at = context.lib.skip_space(s, i)
+        for word in ["setup", "setuptools.setup"] {
+            if has_word(s, at, word) {
+                let paren = context.lib.skip_space(s, at + word.len())
+                if is_at(s, paren, '(') { return .Some(paren) }
+            }
+        }
+        // Every line start inside this whitespace reaches the same word.
+        continue(std.num.max(i + 1, at))
+    }
+}
+
+priv struct Assignment {
+    at: u64,
+    open: u64,
+}
+
+/// The first `name = [` or `name = {` at or past `from` that starts a line or follows `,` or `(`.
+priv fn next_assignment(s: [u8], from: u64, names: [str], open: u8) -> Option<Assignment> {
+    loop (i: u64 = from) {
+        if i >= s.len() { break .None }
+        let line_start = at_line_start(s, i)
+        let punctuated = s[i] == ',' || s[i] == '('
+        if !line_start && !punctuated { continue(i + 1) }
+        // At a line start the match may begin with the newline's own whitespace or a delimiter.
+        let at = if line_start { context.lib.skip_space(s, i) } else { context.lib.skip_space(s, i + 1) }
+        let found = assigned(s, at, names, open)
+        if found is .Some(position) { break .Some(Assignment { at: i, open: position }) }
+        if line_start && punctuated {
+            let other = assigned(s, context.lib.skip_space(s, i + 1), names, open)
+            if other is .Some(position) { break .Some(Assignment { at: i, open: position }) }
+        }
+        continue(if line_start && !punctuated { std.num.max(i + 1, at) } else { i + 1 })
+    }
+}
+
+priv fn assigned(s: [u8], at: u64, names: [str], open: u8) -> Option<u64> {
+    for i in 0..names.len() {
+        if has_word(s, at, names[i]) {
+            let equals = context.lib.skip_space(s, at + names[i].len())
+            if is_at(s, equals, '=') {
+                let position = context.lib.skip_space(s, equals + 1)
+                if is_at(s, position, open) { return .Some(position) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn add_names(values: Vec<str>, mut names: Vec<str>) {
+    for value in values {
+        if python_requirement_name(value) is .Some(name) { names.push(name.clone()) }
+    }
+}
+
+/// The next `: [` at or past `from`, as the index of the colon and of the bracket.
+priv fn next_list_value(s: [u8], from: u64) -> Option<Assignment> {
+    loop (i: u64 = from) {
+        if i >= s.len() { break .None }
+        if s[i] == ':' {
+            let bracket = context.lib.skip_space(s, i + 1)
+            if is_at(s, bracket, '[') { break .Some(Assignment { at: i, open: bracket }) }
+        }
+        continue(i + 1)
+    }
+}
+
+pub fn setup_py_dependencies(text: str) -> Vec<str> {
+    let s: [u8] = text
+    let names: Vec<str> = Vec.new()
+    let .Some(call) = setup_call(s) else { return names }
+    let .Some(end) = closing(s, call, '(', ')') else { return names }
+
+    let direct = ["install_requires", "tests_require", "setup_requires"]
+    loop (from: u64 = call + 1) {
+        let .Some(found) = next_assignment(s, from, direct, '[') else { break }
+        if found.at >= end { break }
+        if string_list(s, found.open, end) is .Some(list) {
+            add_names(list.values, mut names)
+            continue(list.end)
+        }
+        continue(found.open + 1)
+    }
+
+    let extras = ["extras_require"]
+    loop (from: u64 = call + 1) {
+        let .Some(found) = next_assignment(s, from, extras, '{') else { break }
+        if found.at >= end { break }
+        let close = closing(s, found.open, '{', '}') ?? end + 1
+        if close > end { continue(found.open + 1) }
+        loop (item_from: u64 = found.open + 1) {
+            let .Some(item) = next_list_value(s, item_from) else { break }
+            if item.at >= close { break }
+            if string_list(s, item.open, close) is .Some(list) {
+                add_names(list.values, mut names)
+                continue(list.end)
+            }
+            continue(item.open + 1)
+        }
+        continue(close + 1)
+    }
+    sorted_unique(move names)
+}

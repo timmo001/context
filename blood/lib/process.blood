@@ -1,0 +1,50 @@
+/// Runs a command with the original's output cap and time budget, so `git` (and later `gh`)
+/// report the same things.
+namespace context.lib
+
+/// What one run answered.
+pub enum Run {
+    /// The command finished, or wrote past the cap and was stopped (`truncated`).
+    Done { code: u8, stdout: Vec<u8>, stderr: Vec<u8>, truncated: bool },
+    TimedOut,
+    /// It couldn't be run, with the original's message.
+    Failed { message: str },
+}
+
+priv fn failure(tag: str, step: str, program: str, args: Vec<str>) -> Run {
+    let joined = std.text.join(args.clone(), " ")
+    .Failed { message: "${tag}: ChildProcess.${step} (${program} ${joined})" }
+}
+
+/// Runs `program` in `cwd`, keeping at most `max_bytes` of its output.
+pub fn run_bounded(program: str, args: Vec<str>, cwd: str, max_bytes: u64, timeout_ms: u64) -> Run needs { std.sys.Process } {
+    if timeout_ms == 0 { return .TimedOut }
+    let cmd = std.sys.command(program.clone())
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.cwd = cwd.clone()
+    std.sys.timeout(mut cmd, if timeout_ms < 1_000_000_000_000 { timeout_ms * 1_000_000 } else { 1_000_000_000_000_000_000 })
+    let ran = try std.sys.run_bytes(cmd, max_bytes)
+    match move ran {
+        .Ok(output) => {
+            if output.timed_out { return .TimedOut }
+            let std.sys.BytesOutput { status, stdout, stderr, truncated, .. } = move output
+            // A full buffer means stdout itself ran over, not only stderr.
+            let over = truncated && stdout.len() >= max_bytes
+            match status {
+                .Code { code } => .Done { code, stdout, stderr, truncated: over },
+                _ => if over {
+                    .Done { code: 0, stdout, stderr, truncated: true }
+                } else {
+                    failure("Unknown", "exitCode", program, args)
+                },
+            }
+        },
+        .Err(error) => match error.kind {
+            .TimedOut => .TimedOut,
+            .NotFound => failure("NotFound", "spawn", program, args),
+            .Denied => failure("PermissionDenied", "spawn", program, args),
+            .NotDir | .IsDir => failure("BadResource", "spawn", program, args),
+            _ => failure("Unknown", "spawn", program, args),
+        },
+    }
+}

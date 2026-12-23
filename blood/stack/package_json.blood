@@ -1,0 +1,86 @@
+/// What `package.json` declares, read as the original's schema reads it.
+namespace context.stack
+
+pub struct PackageJson {
+    pub dependency_names: Vec<str>,
+    pub package_manager: Option<Vec<u8>>,
+}
+
+priv const BLOCKS: [str; 4] = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"]
+
+/// The last value seen under one of the fields the schema reads.
+priv struct Field {
+    finite: bool = true,
+    names: Vec<str>,
+}
+
+/// The keys of the object at `at`.
+priv fn object_keys(s: [u8], mut at: u64, mut finite: bool) -> Vec<str> fails { context.lib.BadJson } {
+    let names: Vec<str> = Vec.new()
+    context.lib.json_expect(s, mut at, '{')?
+    if context.lib.json_take(s, mut at, '}') { return names }
+    loop {
+        let key = context.lib.json_string(s, mut at)?
+        context.lib.json_expect(s, mut at, ':')?
+        context.lib.json_skip(s, mut at, mut finite)?
+        names.push(std.text.from_utf8_lossy(key))
+        if context.lib.json_take(s, mut at, ',') { continue }
+        context.lib.json_expect(s, mut at, '}')?
+        break
+    }
+    names
+}
+
+/// Fails unless `text` is a JSON object whose dependency fields hold only finite numbers.
+pub fn parse_package_json(text: str) -> PackageJson fails { context.lib.BadJson } {
+    let s: [u8] = text
+    let at: u64 = 0
+    let blocks: Vec<Field> = Vec.new()
+    for _ in 0..BLOCKS.len() { blocks.push(Field { names: Vec.new() }) }
+    let manager: Option<Vec<u8>> = .None
+    let manager_finite = true
+
+    context.lib.json_expect(s, mut at, '{')?
+    if !context.lib.json_take(s, mut at, '}') {
+        loop {
+            let key = context.lib.json_string(s, mut at)?
+            context.lib.json_expect(s, mut at, ':')?
+            let block = loop (i: u64 = 0) {
+                if i >= BLOCKS.len() { break Option<u64>.None }
+                if std.bytes.eq(key, BLOCKS[i]) { break .Some(i) }
+                continue(i + 1)
+            }
+            let finite = true
+            if block is .Some(i) {
+                let names: Vec<str> = Vec.new()
+                if at < s.len() && s[at] == '{' {
+                    names = object_keys(s, mut at, mut finite)?
+                } else {
+                    context.lib.json_skip(s, mut at, mut finite)?
+                }
+                blocks[i] = Field { finite, names }
+            } else if std.bytes.eq(key, "packageManager") {
+                if at < s.len() && s[at] == '"' {
+                    manager = .Some(context.lib.json_string(s, mut at)?)
+                } else {
+                    manager = .None
+                    context.lib.json_skip(s, mut at, mut finite)?
+                }
+                manager_finite = finite
+            } else {
+                context.lib.json_skip(s, mut at, mut finite)?
+            }
+            if context.lib.json_take(s, mut at, ',') { continue }
+            context.lib.json_expect(s, mut at, '}')?
+            break
+        }
+    }
+    if context.lib.json_space(s, at) != s.len() || !manager_finite { fail context.lib.BadJson {} }
+
+    let names: Vec<str> = Vec.new()
+    for block in blocks {
+        if !block.finite { fail context.lib.BadJson {} }
+        for name in block.names { names.push(name.clone()) }
+    }
+    PackageJson { dependency_names: sorted_unique(move names), package_manager: manager }
+}

@@ -1,0 +1,117 @@
+/// `Bun.TOML.parse`'s verdict on a document, from Blood's `toml`: the same tree, refused where
+/// Bun refuses it and accepted where Bun accepts it. One difference stays: `toml` stops at 64
+/// levels of nesting, Bun a few thousand.
+namespace context.stack
+
+pub struct BadToml {}
+
+priv const LEAP_SECOND: str = "a leap second must end a UTC month"
+priv const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991
+
+/// Bun takes second 60 in any time, so each one `toml` refuses is read as 59.
+priv fn parse_any_leap_second(text: str) -> toml.Value fails { BadToml } {
+    let source = text.clone()
+    loop (tries: u64 = 0) {
+        let parsed = try toml.parse(source)
+        match move parsed {
+            .Ok(value) => break value,
+            .Err(error) => {
+                let at = error.offset
+                if tries >= 16 || error.msg != LEAP_SECOND || at + 2 > source.len() || source.byte(at) != '6' {
+                    fail BadToml {}
+                }
+                let bytes = std.bytes.of_str(source)
+                bytes[at] = '5'
+                bytes[at + 1] = '9'
+                source = std.text.from_utf8_lossy(bytes)
+                continue(tries + 1)
+            },
+        }
+    }
+}
+
+/// Bun refuses an integer a double can't hold exactly.
+priv fn integers_are_safe(value: toml.Value) -> bool {
+    match value {
+        .Int { v } => v >= -MAX_SAFE_INTEGER && v <= MAX_SAFE_INTEGER,
+        .Array { items } => {
+            for item in items {
+                if !integers_are_safe(item) { return false }
+            }
+            true
+        },
+        .Table { entries } => {
+            for entry in entries {
+                if !integers_are_safe(entry.value) { return false }
+            }
+            true
+        },
+        _ => true,
+    }
+}
+
+priv fn push_segment(mut path: str, key: str, index: Option<u64>) {
+    std.text.push_u64(mut path, key.len())
+    path.push(":")
+    path.push(key)
+    if index is .Some(i) {
+        path.push("#")
+        std.text.push_u64(mut path, i)
+    }
+    path.push("/")
+}
+
+/// Bun refuses a dotted key that reaches into a table some header only implied, which `toml`
+/// allows: `[t.a.b]` and then, under `[t]`, `a.c = 1`.
+priv fn dotted_keys_stay_local(text: str) -> bool {
+    let document = try toml.parse_cst_bytes_with(text, .V1_1)
+    let cst = match move document {
+        .Ok(found) => found,
+        .Err(_) => return true,
+    }
+    let explicit = std.BTreeSet.new<str>()
+    let implied = std.BTreeSet.new<str>()
+    for section in cst.sections {
+        let base = ""
+        for i in 0..section.addr.len() {
+            push_segment(mut base, section.addr[i].key, section.addr[i].aot_index)
+            if i + 1 < section.addr.len() && section.addr[i].aot_index is .None && !explicit.contains(base) {
+                let _ = implied.insert(base.clone())
+            }
+        }
+        if !base.is_empty() {
+            let _ = implied.remove(base)
+            let _ = explicit.insert(base.clone())
+        }
+        for item in section.items {
+            if item is .Entry(entry) {
+                let path = base.clone()
+                for i in 0..entry.keys.len() {
+                    if i + 1 == entry.keys.len() { break }
+                    push_segment(mut path, entry.keys[i].name, .None)
+                    if implied.contains(path) { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Parses `text` as the original does.
+pub fn parse_toml(text: str) -> toml.Value fails { BadToml } {
+    // The decoder has dropped one BOM by now; Bun's parser drops one more.
+    let source: str = if text.starts_with("\u{feff}") { text[3..text.len()].clone() } else { text.clone() }
+    let value = parse_any_leap_second(source)?
+    if !integers_are_safe(value) || !dotted_keys_stay_local(source) { fail BadToml {} }
+    value
+}
+
+/// The value under `key` when `table` is a table that has it.
+pub fn table_get(table: toml.Value, key: str) -> Option<view toml.Value> {
+    if table is .Table { entries } {
+        for i in 0..entries.len() {
+            if entries[i].key == key { return .Some(entries[i].value) }
+        }
+    }
+    .None
+}

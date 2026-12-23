@@ -1,0 +1,631 @@
+/// Detects a Git worktree's stack within the original's caps. Mirrors `detect.ts`, including the
+/// order truncations and warnings are recorded in.
+namespace context.stack
+
+pub struct Options {
+    pub root: str,
+    /// `git`'s time budget in milliseconds.
+    pub timeout_ms: u64,
+    pub max_depth: u64 = MAX_DEPTH,
+    pub max_files: u64 = MAX_FILES,
+    pub top_locations: u64 = TOP_LOCATIONS,
+}
+
+priv struct Collector {
+    warnings: Vec<str>,
+    warned: std.BTreeSet<str>,
+    truncations: Vec<Truncation>,
+    manifest_bytes_read: u64,
+    omitted_warnings: u64,
+    omitted_truncations: u64,
+}
+
+priv struct Place {
+    path: str,
+    files: u64,
+}
+
+priv struct Census {
+    language: str,
+    files: u64,
+    /// Each location's place in `locations`, which keeps the order they were first seen in.
+    index: std.BTreeMap<str, u64>,
+    locations: Vec<Place>,
+}
+
+priv struct Manifests {
+    ecosystem: str,
+    files: Vec<str>,
+    overflow: u64,
+}
+
+priv struct Walk {
+    census: Vec<Census>,
+    location_overflow: Vec<str>,
+    manifests: Vec<Manifests>,
+    manifest_overflow: Vec<str>,
+    tooling: Vec<Tool>,
+    omitted_evidence: Vec<u64>,
+    scanned_files: u64,
+}
+
+priv fn add_warning(mut state: Collector, move warning: str) {
+    if !state.warned.insert(warning.clone()) { return }
+    if state.warnings.len() < WARNINGS {
+        state.warnings.push(move warning)
+    } else {
+        state.omitted_warnings += 1
+    }
+}
+
+priv fn add_truncation(mut state: Collector, move entry: Truncation) {
+    if has_truncation(state.truncations, entry) || state.truncations.len() < TRUNCATION_REASONS - 1 {
+        let _ = merge_truncation(mut state.truncations, move entry)
+    } else {
+        state.omitted_truncations += 1
+    }
+}
+
+priv fn finish_truncations(mut state: Collector) {
+    if state.omitted_warnings > 0 {
+        let omitted = state.omitted_warnings
+        let observed = state.warnings.len() + omitted
+        add_truncation(mut state, Truncation { reason: "warnings", limit: WARNINGS, observed: .Some(observed), omitted: .Some(omitted), subject: .None })
+    }
+    if state.omitted_truncations > 0 {
+        let omitted = state.omitted_truncations
+        let observed = state.truncations.len() + omitted
+        state.truncations.push(Truncation { reason: "truncationReasons", limit: TRUNCATION_REASONS, observed: .Some(observed), omitted: .Some(omitted), subject: .None })
+    }
+}
+
+// --- Git -----------------------------------------------------------------------------------
+
+priv enum FileList {
+    Listed { files: Vec<str>, truncated: bool, observed_bytes: u64 },
+    Unavailable { warning: str },
+}
+
+priv fn decoded_trim(bytes: [u8]) -> str {
+    let text = context.lib.decode_utf8(bytes)
+    std.text.from_utf8_lossy(context.lib.trim(text))
+}
+
+/// The NUL-terminated paths of `ls-files -z`, dropping a cut-off last one.
+priv fn terminated_paths(output: [u8]) -> Vec<str> {
+    let skip: u64 = if std.bytes.starts_with(output, "\u{feff}") { 3 } else { 0 }
+    let files: Vec<str> = Vec.new()
+    loop (start: u64 = skip) {
+        let end = std.bytes.find_byte(output, start, output.len(), 0)
+        if end >= output.len() { break }
+        if end > start { files.push(std.text.from_utf8_lossy(output[start..end])) }
+        continue(end + 1)
+    }
+    files
+}
+
+priv fn git_files(options: Options) -> FileList needs { std.sys.Process } {
+    let inside = context.lib.run_bounded("git", ["rev-parse", "--is-inside-work-tree"], options.root, 65_536, options.timeout_ms)
+    match inside {
+        .TimedOut => return .Unavailable { warning: "Git worktree detection timed out after ${options.timeout_ms}ms." },
+        .Failed { message } => return .Unavailable { warning: "Could not run git for stack context: ${message}." },
+        .Done { code, stdout, truncated, .. } => {
+            if truncated || code != 0 || decoded_trim(stdout) != "true" {
+                return .Unavailable { warning: "No readable Git worktree at '${options.root}'; stack context is unavailable." }
+            }
+        },
+    }
+
+    let listed = context.lib.run_bounded("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--deduplicate", "--", "."], options.root, GIT_FILE_LIST_BYTES, options.timeout_ms)
+    match move listed {
+        .TimedOut => .Unavailable { warning: "Git file listing timed out after ${options.timeout_ms}ms." },
+        .Failed { message } => .Unavailable { warning: "Could not run git for stack context: ${message}." },
+        .Done { code, stdout, stderr, truncated } => {
+            if truncated {
+                let observed_bytes = std.num.max(stdout.len(), GIT_FILE_LIST_BYTES + 1)
+                return .Listed { files: terminated_paths(stdout), truncated: true, observed_bytes }
+            }
+            if code != 0 {
+                let error = decoded_trim(stderr)
+                let reason = if error.is_empty() { "git exited ${code}" } else { error }
+                return .Unavailable { warning: "Could not list Git files: ${reason}." }
+            }
+            .Listed { files: terminated_paths(stdout), truncated: false, observed_bytes: stdout.len() }
+        },
+    }
+}
+
+// --- Walk ----------------------------------------------------------------------------------
+
+/// The last path segment, trailing slashes aside.
+priv fn base_name(path: str) -> str {
+    let s: [u8] = path
+    let end = loop (e: u64 = s.len()) {
+        if e == 0 || s[e - 1] != '/' { break e }
+        continue(e - 1)
+    }
+    let start = loop (i: u64 = end) {
+        if i == 0 || s[i - 1] == '/' { break i }
+        continue(i - 1)
+    }
+    std.text.from_utf8_lossy(s[start..end])
+}
+
+/// Node's `extname`, lower-cased: `.eslintrc` has none and `a.` has `.`.
+priv fn extension(name: str) -> str {
+    let s: [u8] = name
+    let dot = loop (i: u64 = s.len()) {
+        if i == 0 { break 0 }
+        if s[i - 1] == '.' { break i - 1 }
+        continue(i - 1)
+    }
+    if dot == 0 || name == ".." { return "" }
+    context.lib.lower(std.text.from_utf8_lossy(s[dot..s.len()]))
+}
+
+/// The first two directories of a file's path, or `.` at the root.
+priv fn location_of(path: str) -> str {
+    let s: [u8] = path
+    let last = loop (i: u64 = s.len()) {
+        if i == 0 { break s.len() }
+        if s[i - 1] == '/' { break i - 1 }
+        continue(i - 1)
+    }
+    if last == s.len() { return "." }
+    let first = std.bytes.find_byte(s, 0, last, '/')
+    let end = if first >= last { last } else { std.bytes.find_byte(s, first + 1, last, '/') }
+    std.text.from_utf8_lossy(s[0..end])
+}
+
+priv struct Shape {
+    segments: u64,
+    ignored: bool,
+    workflow: bool,
+}
+
+/// What the path's segments, empty ones aside, say about it.
+priv fn shape_of(path: str) -> Shape {
+    let s: [u8] = path
+    let shape = Shape { segments: 0, ignored: false, workflow: false }
+    let pending_ignored = false
+    let after_github = false
+    loop (start: u64 = 0) {
+        if start >= s.len() { break }
+        let end = std.bytes.find_byte(s, start, s.len(), '/')
+        if end > start {
+            let segment = s[start..end]
+            shape.segments += 1
+            // Only a directory is ignored, so a match counts once another segment follows.
+            if pending_ignored { shape.ignored = true }
+            pending_ignored = is_ignored_dir(segment)
+            if after_github && std.bytes.eq(segment, "workflows") { shape.workflow = true }
+            after_github = std.bytes.eq(segment, ".github")
+        }
+        continue(end + 1)
+    }
+    shape
+}
+
+priv fn join_root(root: str, path: str) -> str {
+    let joined = root.clone()
+    if !joined.ends_with("/") { joined.push("/") }
+    joined.push(path)
+    joined
+}
+
+/// Whether the path is a regular file itself, not a symbolic link to one.
+priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
+    let found = try std.sys.Fs.stat(path)
+    match found {
+        .Ok(stat) => stat.kind is .File,
+        .Err(_) => false,
+    }
+}
+
+priv fn record_manifest(mut walk: Walk, ecosystem: str, path: str) {
+    let at = loop (i: u64 = 0) {
+        if i >= walk.manifests.len() {
+            walk.manifests.push(Manifests { ecosystem: ecosystem.clone(), files: Vec.new(), overflow: 0 })
+            break i
+        }
+        if walk.manifests[i].ecosystem == ecosystem { break i }
+        continue(i + 1)
+    }
+    if walk.manifests[at].files.len() < COLLECTED_MANIFESTS_PER_ECOSYSTEM {
+        walk.manifests[at].files.push(path.clone())
+    } else {
+        if walk.manifests[at].overflow == 0 { walk.manifest_overflow.push(ecosystem.clone()) }
+        walk.manifests[at].overflow += 1
+    }
+}
+
+priv fn record_tooling(mut walk: Walk, rule: Rule, move evidence: Vec<u8>) {
+    let at = loop (i: u64 = 0) {
+        if i >= walk.tooling.len() {
+            walk.tooling.push(Tool { name: rule.name.clone(), kinds: 0, evidence: Vec.new() })
+            walk.omitted_evidence.push(0)
+            break i
+        }
+        if walk.tooling[i].name == rule.name { break i }
+        continue(i + 1)
+    }
+    walk.tooling[at].kinds = walk.tooling[at].kinds | rule.kinds
+    for i in 0..walk.tooling[at].evidence.len() {
+        if std.bytes.eq(walk.tooling[at].evidence[i], evidence) { return }
+    }
+    if walk.tooling[at].evidence.len() < COLLECTED_EVIDENCE_PER_TOOL {
+        walk.tooling[at].evidence.push(move evidence)
+    } else {
+        walk.omitted_evidence[at] += 1
+    }
+}
+
+priv fn evidence_bytes(text: str) -> Vec<u8> { std.bytes.of_str(text) }
+
+priv fn count_language(mut walk: Walk, language: str, path: str) {
+    let at = loop (i: u64 = 0) {
+        if i >= walk.census.len() {
+            walk.census.push(Census { language: language.clone(), files: 0, index: std.BTreeMap.new<str, u64>(), locations: Vec.new() })
+            break i
+        }
+        if walk.census[i].language == language { break i }
+        continue(i + 1)
+    }
+    walk.census[at].files += 1
+    let location = location_of(path)
+    let place: Option<u64> = if walk.census[at].index.get_view(location) is .Some(found) { .Some(found.to_owned()) } else { .None }
+    if place is .Some(slot) {
+        walk.census[at].locations[slot].files += 1
+    } else if walk.census[at].locations.len() < COLLECTED_LOCATIONS_PER_LANGUAGE {
+        let slot = walk.census[at].locations.len()
+        walk.census[at].index.insert(location.clone(), slot)
+        walk.census[at].locations.push(Place { path: location, files: 1 })
+    } else if !walk.location_overflow.contains(language) {
+        walk.location_overflow.push(language.clone())
+    }
+}
+
+priv fn requirements_file(name: str) -> bool {
+    let lowered = std.text.lower(name)
+    // The match folds ASCII case only, so no other character may stand in for one.
+    let s: [u8] = name
+    let low: [u8] = lowered
+    if s.len() < 16 || low.len() != s.len() || context.lib.has_terminator(s, 0) { return false }
+    std.bytes.eq_ignore_ascii_case(s, 0, 12, "requirements") && std.bytes.eq_ignore_ascii_case(s, s.len() - 4, s.len(), ".txt")
+}
+
+priv fn classify(mut walk: Walk, path: str, shape: Shape) {
+    let name = base_name(path)
+    if manifest_ecosystem(name) is .Some(ecosystem) {
+        record_manifest(mut walk, ecosystem, path)
+    } else if requirements_file(name) {
+        record_manifest(mut walk, "python", path)
+    }
+    if manifest_tool(name) is .Some(rule) { record_tooling(mut walk, rule, evidence_bytes("manifest: ${path}")) }
+    if lockfile_tool(name) is .Some(rule) { record_tooling(mut walk, rule, evidence_bytes("lockfile: ${path}")) }
+    // A few config files are known by their path from the root.
+    let key = if config_tool(name) is .Some(_) { name.clone() } else { path.clone() }
+    if config_tool(key) is .Some(rule) { record_tooling(mut walk, rule, evidence_bytes("config: ${path}")) }
+
+    let ext = extension(name)
+    if shape.workflow && (ext == ".yml" || ext == ".yaml") { record_manifest(mut walk, "github-actions", path) }
+
+    if filename_language(name) is .Some(language) {
+        count_language(mut walk, language, path)
+    } else if extension_language(ext) is .Some(language) {
+        count_language(mut walk, language, path)
+    }
+}
+
+priv fn walk_files(options: Options, files: Vec<str>, mut state: Collector) -> Walk needs { std.sys.Fs } {
+    let walk = Walk { census: Vec.new(), location_overflow: Vec.new(), manifests: Vec.new(), manifest_overflow: Vec.new(), tooling: Vec.new(), omitted_evidence: Vec.new(), scanned_files: 0 }
+    let depth_omitted: u64 = 0
+    let observed_depth: u64 = 0
+    let file_cap_observed: Option<u64> = .None
+
+    let candidates: Vec<(u64, Shape)> = Vec.with_capacity(files.len())
+    for i in 0..files.len() {
+        let shape = shape_of(files[i])
+        if shape.segments == 0 || shape.ignored { continue }
+        if shape.segments - 1 > options.max_depth {
+            depth_omitted += 1
+            observed_depth = std.num.max(observed_depth, shape.segments - 1)
+            continue
+        }
+        candidates.push((i, shape))
+    }
+
+    for i in 0..candidates.len() {
+        let index = candidates[i].0
+        if !is_regular_file(join_root(options.root, files[index])) { continue }
+        if walk.scanned_files >= options.max_files {
+            file_cap_observed = .Some(walk.scanned_files + 1)
+            break
+        }
+        walk.scanned_files += 1
+        classify(mut walk, files[index], candidates[i].1)
+    }
+
+    if depth_omitted > 0 {
+        add_truncation(mut state, Truncation { reason: "maxDepth", limit: options.max_depth, observed: .Some(observed_depth), omitted: .Some(depth_omitted), subject: .None })
+    }
+    if file_cap_observed is .Some(observed) {
+        add_truncation(mut state, Truncation { reason: "maxFiles", limit: options.max_files, observed: .Some(observed), omitted: .None, subject: .None })
+        add_warning(mut state, "Scan stopped at the ${options.max_files}-file cap; results are partial.")
+    }
+    for ecosystem in walk.manifest_overflow {
+        for manifests in walk.manifests {
+            if manifests.ecosystem == ecosystem {
+                add_truncation(mut state, Truncation { reason: "manifestCollection", limit: COLLECTED_MANIFESTS_PER_ECOSYSTEM, observed: .Some(COLLECTED_MANIFESTS_PER_ECOSYSTEM + manifests.overflow), omitted: .Some(manifests.overflow), subject: .Some(ecosystem.clone()) })
+            }
+        }
+    }
+    for language in walk.location_overflow {
+        add_truncation(mut state, Truncation { reason: "languageLocations", limit: COLLECTED_LOCATIONS_PER_LANGUAGE, observed: .Some(COLLECTED_LOCATIONS_PER_LANGUAGE + 1), omitted: .None, subject: .Some(language.clone()) })
+    }
+    walk
+}
+
+// --- Manifests -----------------------------------------------------------------------------
+
+priv struct NotRegular {}
+
+priv fn read_within_budget(path: str, rel: str, mut state: Collector) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, NotRegular } {
+    if !is_regular_file(path) { fail NotRegular {} }
+    let fd: std.os.Fd = std.sys.Fs.open(path, .ReadNonBlock)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if !(stat.kind is .File) { fail NotRegular {} }
+    let size = stat.len
+
+    if state.manifest_bytes_read >= MANIFEST_TOTAL_BYTES {
+        add_truncation(mut state, Truncation { reason: "manifestTotalReadBytes", limit: MANIFEST_TOTAL_BYTES, observed: .Some(state.manifest_bytes_read + size), omitted: .Some(size), subject: .Some(rel.clone()) })
+        add_warning(mut state, "Skipped ${rel}; the manifest read budget was exhausted.")
+        return .None
+    }
+    let limit = std.num.min(MANIFEST_BYTES, MANIFEST_TOTAL_BYTES - state.manifest_bytes_read)
+    if size > limit {
+        let total = limit != MANIFEST_BYTES
+        add_truncation(mut state, Truncation {
+            reason: if total { "manifestTotalReadBytes" } else { "manifestReadBytes" },
+            limit: if total { MANIFEST_TOTAL_BYTES } else { MANIFEST_BYTES },
+            observed: .Some(if total { state.manifest_bytes_read + size } else { size }),
+            omitted: .Some(size - limit),
+            subject: .Some(rel.clone()),
+        })
+        let what = if total { "total manifest read budget" } else { "manifest read limit" }
+        add_warning(mut state, "Skipped ${rel}; it exceeds the ${what}.")
+        return .None
+    }
+
+    let bytes = std.bytes.Bytes.with_capacity(size + 1)
+    let read = std.sys.Fs.read_at(fd, 0, std.num.min(limit + 1, size + 1), mut bytes)?
+    if read > limit {
+        add_truncation(mut state, Truncation { reason: "manifestReadBytes", limit: MANIFEST_BYTES, observed: .Some(read), omitted: .Some(read - limit), subject: .Some(rel.clone()) })
+        add_warning(mut state, "Skipped ${rel}; it grew beyond the manifest read limit.")
+        return .None
+    }
+    state.manifest_bytes_read += read
+    .Some(context.lib.decode_utf8(bytes.view_of()))
+}
+
+priv fn read_manifest(root: str, rel: str, mut state: Collector) -> Option<str> needs { std.sys.Fs } {
+    let read: Option<Option<str>> = try read_within_budget(join_root(root, rel), rel, mut state)
+    match move read {
+        .Some(text) => text,
+        .None => {
+            add_warning(mut state, "Could not read ${rel}.")
+            .None
+        },
+    }
+}
+
+priv fn add_framework(mut frameworks: Vec<Framework>, ecosystem: str, dependency: str) {
+    if framework(ecosystem, dependency) is .Some(name) {
+        for i in 0..frameworks.len() {
+            if frameworks[i].name == name { return }
+        }
+        frameworks.push(Framework { name: name.clone(), via: "${ecosystem} dep: ${dependency}" })
+    }
+}
+
+priv fn manifest_files(walk: Walk, ecosystem: str) -> Vec<str> {
+    for manifests in walk.manifests {
+        if manifests.ecosystem == ecosystem { return manifests.files.clone() }
+    }
+    Vec.new()
+}
+
+priv fn detect_npm(root: str, mut walk: Walk, mut frameworks: Vec<Framework>, mut seen: std.BTreeSet<str>, mut state: Collector) needs { std.sys.Fs } {
+    for rel in manifest_files(walk, "npm") {
+        if !seen.insert(rel.clone()) { continue }
+        let .Some(text) = read_manifest(root, rel, mut state) else { continue }
+        let parsed = try parse_package_json(text)
+        let package = match move parsed {
+            .Ok(found) => found,
+            .Err(_) => {
+                add_warning(mut state, "Could not parse ${rel}.")
+                continue
+            },
+        }
+        if package.package_manager is .Some(manager) {
+            let at = std.bytes.find_byte(manager, 0, manager.len(), '@')
+            if !manager.is_empty() && package_manager_field_tool(std.text.from_utf8_lossy(manager.view_of()[0..at])) is .Some(rule) {
+                let evidence = std.bytes.Bytes.new()
+                evidence.push_str("packageManager: ")
+                evidence.push_bytes(manager)
+                evidence.push_str(" (")
+                evidence.push_str(rel)
+                evidence.push_byte(')')
+                record_tooling(mut walk, rule, std.bytes.Bytes.into_vec(move evidence))
+            }
+        }
+        for dependency in package.dependency_names {
+            if npm_tool(dependency) is .Some(rule) { record_tooling(mut walk, rule, evidence_bytes("npm dep: ${dependency}")) }
+            add_framework(mut frameworks, "npm", dependency)
+        }
+    }
+}
+
+priv fn declared_dependencies(ecosystem: str, rel: str, text: str) -> Vec<str> fails { BadToml } {
+    let name = base_name(rel)
+    if ecosystem == "go" && name == "go.mod" { return go_mod_dependencies(text) }
+    if ecosystem == "cargo" && name == "Cargo.toml" { return cargo_dependencies(text)? }
+    if ecosystem != "python" { return Vec.new() }
+    if name == "pyproject.toml" { return pyproject_dependencies(text)? }
+    if requirements_file(name) { return requirements_dependencies(text) }
+    if name == "Pipfile" { return pipfile_dependencies(text)? }
+    if name == "setup.py" { return setup_py_dependencies(text) }
+    Vec.new()
+}
+
+priv fn detect_declared(root: str, mut walk: Walk, mut frameworks: Vec<Framework>, mut seen: std.BTreeSet<str>, mut state: Collector) needs { std.sys.Fs } {
+    for ecosystem in PARSED_ECOSYSTEMS {
+        for rel in manifest_files(walk, ecosystem) {
+            if !seen.insert(rel.clone()) { continue }
+            let .Some(text) = read_manifest(root, rel, mut state) else { continue }
+            let parsed = try declared_dependencies(ecosystem, rel, text)
+            let dependencies = match move parsed {
+                .Ok(found) => found,
+                .Err(_) => {
+                    add_warning(mut state, "Could not parse ${rel}.")
+                    continue
+                },
+            }
+            for dependency in dependencies {
+                if dependency_tool(ecosystem, dependency) is .Some(rule) { record_tooling(mut walk, rule, evidence_bytes("${ecosystem} dep: ${dependency}")) }
+                add_framework(mut frameworks, ecosystem, dependency)
+            }
+        }
+    }
+}
+
+// --- Result --------------------------------------------------------------------------------
+
+priv fn by_name(a: str, b: str) -> Ordering { context.lib.locale_cmp(a, b) }
+
+priv fn build_languages(walk: Walk, top: u64, mut state: Collector) -> Vec<Language> {
+    let order: Vec<(u64, u64)> = Vec.new()
+    for i in 0..walk.census.len() { order.push((i, walk.census[i].files)) }
+    order.sort_by({ (a: (u64, u64), b: (u64, u64)) -> Ordering =>
+        match b.1.cmp(a.1) {
+            .Equal => by_name(walk.census[a.0].language, walk.census[b.0].language),
+            other => other,
+        }
+    })
+
+    let languages: Vec<Language> = Vec.new()
+    for entry in order {
+        let at = entry.0
+        let count = walk.census[at].locations.len()
+        let name = walk.census[at].language.clone()
+        if count > top {
+            add_truncation(mut state, Truncation { reason: "languageLocations", limit: top, observed: .Some(count), omitted: .Some(count - top), subject: .Some(name.clone()) })
+        }
+        let places = walk.census[at].locations.clone()
+        places.sort_by({ (a: Place, b: Place) -> Ordering =>
+            match b.files.cmp(a.files) {
+                .Equal => by_name(a.path, b.path),
+                other => other,
+            }
+        })
+        let locations: Vec<str> = Vec.new()
+        for i in 0..std.num.min(top, places.len()) { locations.push(places[i].path.clone()) }
+        languages.push(Language { name, files: walk.census[at].files, locations })
+    }
+    languages
+}
+
+priv fn build_ecosystems(walk: Walk) -> Vec<Ecosystem> {
+    let ecosystems: Vec<Ecosystem> = Vec.new()
+    for manifests in walk.manifests {
+        ecosystems.push(Ecosystem { name: manifests.ecosystem.clone(), manifests: sorted_all(manifests.files.clone()) })
+    }
+    ecosystems.sort_by({ (a: Ecosystem, b: Ecosystem) -> Ordering => by_name(a.name, b.name) })
+    ecosystems
+}
+
+priv fn sorted_all(move values: Vec<str>) -> Vec<str> {
+    values.sort_by({ (a: str, b: str) -> Ordering => context.lib.utf16_cmp(a, b) })
+    values
+}
+
+priv fn build_tooling(walk: Walk, mut state: Collector) -> Vec<Tool> {
+    let order: Vec<u64> = Vec.new()
+    for i in 0..walk.tooling.len() { order.push(i) }
+    order.sort_by({ (a: u64, b: u64) -> Ordering => by_name(walk.tooling[a].name, walk.tooling[b].name) })
+
+    let tools: Vec<Tool> = Vec.new()
+    for at in order {
+        let omitted = walk.omitted_evidence[at]
+        let name = walk.tooling[at].name.clone()
+        if omitted > 0 {
+            add_truncation(mut state, Truncation { reason: "toolingEvidenceCollection", limit: COLLECTED_EVIDENCE_PER_TOOL, observed: .Some(COLLECTED_EVIDENCE_PER_TOOL + omitted), omitted: .Some(omitted), subject: .Some(name.clone()) })
+        }
+        let evidence = walk.tooling[at].evidence.clone()
+        evidence.sort_by({ (a: Vec<u8>, b: Vec<u8>) -> Ordering => context.lib.utf16_cmp(a, b) })
+        tools.push(Tool { name, kinds: walk.tooling[at].kinds, evidence })
+    }
+    tools
+}
+
+/// The last segment of the root, or the root itself for `/`.
+priv fn root_name(root: str) -> str {
+    let name = base_name(root)
+    if name.is_empty() { root.clone() } else { name }
+}
+
+priv fn empty_snapshot(root: str, move warning: str) -> Snapshot {
+    let warnings: Vec<str> = Vec.new()
+    warnings.push(move warning)
+    Snapshot { root: root.clone(), name: root_name(root), scanned_files: 0, truncations: Vec.new(), languages: Vec.new(), ecosystems: Vec.new(), tooling: Vec.new(), frameworks: Vec.new(), warnings }
+}
+
+priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
+    let found = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    match found {
+        .Ok(stat) => stat.kind is .Dir,
+        .Err(_) => false,
+    }
+}
+
+/// A deterministic, bounded summary of the stack of `options.root`.
+pub fn detect(options: Options) -> Snapshot needs { std.sys.Fs, std.sys.Process } {
+    let root = options.root.clone()
+    if !is_directory(root) { return empty_snapshot(root, "'${root}' is not a readable directory.") }
+
+    let listed = git_files(options)
+    let (files, truncated, observed_bytes) = match move listed {
+        .Listed { files, truncated, observed_bytes } => (files, truncated, observed_bytes),
+        .Unavailable { warning } => return empty_snapshot(root, move warning),
+    }
+
+    let state = Collector { warnings: Vec.new(), warned: std.BTreeSet.new<str>(), truncations: Vec.new(), manifest_bytes_read: 0, omitted_warnings: 0, omitted_truncations: 0 }
+    if truncated {
+        add_truncation(mut state, Truncation { reason: "gitFileListBytes", limit: GIT_FILE_LIST_BYTES, observed: .Some(observed_bytes), omitted: .None, subject: .None })
+        add_warning(mut state, "Git file listing exceeded ${GIT_FILE_LIST_BYTES} bytes; results are partial.")
+    }
+
+    let walk = walk_files(options, files, mut state)
+    let frameworks: Vec<Framework> = Vec.new()
+    let seen = std.BTreeSet.new<str>()
+    detect_npm(root, mut walk, mut frameworks, mut seen, mut state)
+    detect_declared(root, mut walk, mut frameworks, mut seen, mut state)
+    let languages = build_languages(walk, options.top_locations, mut state)
+    let ecosystems = build_ecosystems(walk)
+    let tooling = build_tooling(walk, mut state)
+    finish_truncations(mut state)
+    frameworks.sort_by({ (a: Framework, b: Framework) -> Ordering => by_name(a.name, b.name) })
+
+    Snapshot {
+        name: root_name(root),
+        root,
+        scanned_files: walk.scanned_files,
+        truncations: state.truncations.clone(),
+        languages,
+        ecosystems,
+        tooling,
+        frameworks,
+        warnings: state.warnings.clone(),
+    }
+}

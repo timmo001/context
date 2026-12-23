@@ -1,0 +1,292 @@
+/// The declared dependencies of the manifests outside npm. Mirrors `manifestParsers.ts`, with its
+/// regular expressions written out as scans.
+namespace context.stack
+
+priv fn is_ascii_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+priv fn is_alphanumeric(b: u8) -> bool { is_ascii_letter(b) || (b >= '0' && b <= '9') }
+
+priv fn is_separator(b: u8) -> bool { b == '.' || b == '_' || b == '-' }
+
+/// `replace(/[._-]+/g, "-")`.
+priv fn join_separators(name: [u8]) -> str {
+    let out = std.bytes.Bytes.with_capacity(name.len())
+    let run = false
+    for i in 0..name.len() {
+        if is_separator(name[i]) {
+            if !run { out.push_byte('-') }
+            run = true
+        } else {
+            out.push_byte(name[i])
+            run = false
+        }
+    }
+    std.bytes.Bytes.into_str_lossy(move out)
+}
+
+/// A dependency list as the original returns it: unique and in `sort()` order.
+pub fn sorted_unique(move names: Vec<str>) -> Vec<str> {
+    names.sort_by({ (a: str, b: str) -> Ordering => context.lib.utf16_cmp(a, b) })
+    names.dedup()
+    names
+}
+
+/// `replace(/\s+#.*$/, "")`: where that match starts, else the whole length.
+priv fn comment_start(s: [u8]) -> u64 {
+    loop (i: u64 = 0) {
+        if i >= s.len() { break s.len() }
+        let n = context.lib.space_len(s, i)
+        if n == 0 { continue(i + 1) }
+        let after = context.lib.skip_space(s, i)
+        if after < s.len() && s[after] == '#' && !context.lib.has_terminator(s, after + 1) { break i }
+        continue(after)
+    }
+}
+
+priv fn starts_with_url_scheme(s: [u8]) -> bool {
+    if s.is_empty() || !is_ascii_letter(s[0]) { return false }
+    let end = loop (i: u64 = 1) {
+        if i >= s.len() || !(is_ascii_letter(s[i]) || s[i] == '+' || s[i] == '.' || s[i] == '-') { break i }
+        continue(i + 1)
+    }
+    end + 3 <= s.len() && s[end] == ':' && s[end + 1] == '/' && s[end + 2] == '/'
+}
+
+/// The distribution name of a Python requirement, normalised.
+pub fn python_requirement_name(requirement: [u8]) -> Option<str> {
+    let s = context.lib.trim(requirement[0..comment_start(requirement)])
+    if s.is_empty() || s[0] == '#' || s[0] == '-' || starts_with_url_scheme(s) { return .None }
+    let end = loop (i: u64 = 0) {
+        if i >= s.len() || !(is_alphanumeric(s[i]) || is_separator(s[i])) { break i }
+        continue(i + 1)
+    }
+    if end == 0 || !is_alphanumeric(s[0]) || !is_alphanumeric(s[end - 1]) { return .None }
+    let after = if end < s.len() && s[end] == '[' {
+        let close = loop (i: u64 = end + 1) {
+            if i >= s.len() || s[i] == ']' || s[i] == '\r' || s[i] == '\n' { break i }
+            continue(i + 1)
+        }
+        if close >= s.len() || s[close] != ']' || close == end + 1 { return .None }
+        close + 1
+    } else {
+        end
+    }
+    let next = context.lib.skip_space(s, after)
+    if next < s.len() {
+        let b = s[next]
+        if !(b == '<' || b == '>' || b == '=' || b == '!' || b == '~' || b == ';' || b == '@') { return .None }
+    }
+    let name = std.text.lower(std.text.from_utf8_lossy(s[0..end]))
+    .Some(join_separators(name))
+}
+
+/// The bounds of each line of `split(/\r?\n/)`.
+priv fn split_lines(s: [u8]) -> Vec<(u64, u64)> {
+    let lines: Vec<(u64, u64)> = Vec.new()
+    loop (start: u64 = 0) {
+        let newline = std.bytes.find_byte(s, start, s.len(), '\n')
+        if newline >= s.len() {
+            lines.push((start, s.len()))
+            break
+        }
+        let end = if newline > start && s[newline - 1] == '\r' { newline - 1 } else { newline }
+        lines.push((start, end))
+        continue(newline + 1)
+    }
+    lines
+}
+
+/// `replace(/\/\/.*$/, "")`.
+priv fn without_go_comment(line: [u8]) -> [u8] from { line } {
+    loop (i: u64 = 0) {
+        if i + 1 >= line.len() { break line }
+        if line[i] == '/' && line[i + 1] == '/' && !context.lib.has_terminator(line, i + 2) { break line[0..i] }
+        continue(i + 1)
+    }
+}
+
+/// The module path at the start of a require line.
+priv fn go_token(value: [u8]) -> Option<str> {
+    if value.is_empty() || context.lib.space_len(value, 0) > 0 { return .None }
+    if value[0] != '"' {
+        let end = loop (i: u64 = 0) {
+            if i >= value.len() || context.lib.space_len(value, i) > 0 { break i }
+            continue(i + 1)
+        }
+        return .Some(std.text.from_utf8_lossy(value[0..end]))
+    }
+    // A quoted token is read as a JSON string; anything `JSON.parse` refuses names nothing.
+    let close = loop (i: u64 = 1) {
+        if i >= value.len() { break i }
+        if value[i] == '"' { break i }
+        if value[i] == '\\' { continue(i + 2) }
+        continue(i + 1)
+    }
+    if close >= value.len() { return .None }
+    let at: u64 = 0
+    let parsed = try context.lib.json_string(value[0..close + 1], mut at)
+    match move parsed {
+        .Ok(bytes) => {
+            if bytes.is_empty() { .None } else { .Some(std.text.from_utf8_lossy(bytes)) }
+        },
+        .Err(_) => .None,
+    }
+}
+
+/// Module paths from the single and parenthesised `require` directives of a `go.mod`.
+pub fn go_mod_dependencies(text: str) -> Vec<str> {
+    let names: Vec<str> = Vec.new()
+    let in_block = false
+    let source: [u8] = text
+    for bounds in split_lines(source) {
+        let line = context.lib.trim(without_go_comment(source[bounds.0..bounds.1]))
+        if line.is_empty() { continue }
+        if in_block {
+            if std.bytes.eq(line, ")") {
+                in_block = false
+            } else if go_token(line) is .Some(name) {
+                names.push(name.clone())
+            }
+            continue
+        }
+        if std.bytes.starts_with(line, "require") {
+            let at = context.lib.skip_space(line, 7)
+            let rest = line[at..line.len()]
+            if std.bytes.eq(rest, "(") {
+                in_block = true
+            } else if at > 7 && !rest.is_empty() && !context.lib.has_terminator(rest, 0) {
+                if go_token(rest) is .Some(name) { names.push(name.clone()) }
+            }
+        }
+    }
+    sorted_unique(move names)
+}
+
+priv fn add_requirements(value: Option<view toml.Value>, mut names: Vec<str>) {
+    if value is .Some(.Array { items }) {
+        for item in items {
+            if item is .Str { v } {
+                if python_requirement_name(v) is .Some(name) { names.push(name.clone()) }
+            }
+        }
+    }
+}
+
+priv fn add_requirement_groups(value: Option<view toml.Value>, mut names: Vec<str>) {
+    if value is .Some(.Table { entries }) {
+        for entry in entries {
+            add_requirements(.Some(entry.value), mut names)
+        }
+    }
+}
+
+/// The keys of a Poetry-style table, `python` aside.
+priv fn add_dependency_table(value: Option<view toml.Value>, mut names: Vec<str>) {
+    if value is .Some(.Table { entries }) {
+        for entry in entries {
+            let name = context.lib.lower(entry.key)
+            if name != "python" { names.push(join_separators(name)) }
+        }
+    }
+}
+
+priv fn add_cargo_table(value: Option<view toml.Value>, mut names: Vec<str>) {
+    if value is .Some(.Table { entries }) {
+        for entry in entries {
+            let renamed = table_get(entry.value, "package")
+            if renamed is .Some(.Str { v }) {
+                names.push(context.lib.lower(v))
+            } else {
+                names.push(context.lib.lower(entry.key))
+            }
+        }
+    }
+}
+
+priv fn add_cargo_scope(scope: toml.Value, mut names: Vec<str>) {
+    add_cargo_table(table_get(scope, "dependencies"), mut names)
+    add_cargo_table(table_get(scope, "dev-dependencies"), mut names)
+    add_cargo_table(table_get(scope, "build-dependencies"), mut names)
+}
+
+/// Cargo's dependency tables, the target and workspace ones too.
+pub fn cargo_dependencies(text: str) -> Vec<str> fails { BadToml } {
+    let document = parse_toml(text)?
+    let names: Vec<str> = Vec.new()
+    add_cargo_scope(document, mut names)
+    if table_get(document, "workspace") is .Some(workspace) { add_cargo_scope(workspace, mut names) }
+    if table_get(document, "target") is .Some(.Table { entries }) {
+        for entry in entries {
+            add_cargo_scope(entry.value, mut names)
+        }
+    }
+    sorted_unique(move names)
+}
+
+priv fn get_in(table: Option<view toml.Value>, key: str) -> Option<view toml.Value> from { table } {
+    if table is .Some(found) { table_get(found, key) } else { .None }
+}
+
+/// PEP 621 and the common tool sections of `pyproject.toml`.
+pub fn pyproject_dependencies(text: str) -> Vec<str> fails { BadToml } {
+    let document = parse_toml(text)?
+    let names: Vec<str> = Vec.new()
+    let project = table_get(document, "project")
+    add_requirements(get_in(project, "dependencies"), mut names)
+    add_requirement_groups(get_in(project, "optional-dependencies"), mut names)
+    add_requirement_groups(table_get(document, "dependency-groups"), mut names)
+    add_requirements(get_in(table_get(document, "build-system"), "requires"), mut names)
+
+    let tool = table_get(document, "tool")
+    let poetry = get_in(tool, "poetry")
+    add_dependency_table(get_in(poetry, "dependencies"), mut names)
+    add_dependency_table(get_in(poetry, "dev-dependencies"), mut names)
+    if get_in(poetry, "group") is .Some(.Table { entries }) {
+        for entry in entries {
+            add_dependency_table(table_get(entry.value, "dependencies"), mut names)
+        }
+    }
+    add_requirement_groups(get_in(get_in(tool, "pdm"), "dev-dependencies"), mut names)
+    add_requirements(get_in(get_in(tool, "uv"), "dev-dependencies"), mut names)
+    if get_in(get_in(tool, "hatch"), "envs") is .Some(.Table { entries }) {
+        for entry in entries {
+            add_requirements(table_get(entry.value, "dependencies"), mut names)
+        }
+    }
+    sorted_unique(move names)
+}
+
+/// The `[packages]` and `[dev-packages]` keys of a `Pipfile`.
+pub fn pipfile_dependencies(text: str) -> Vec<str> fails { BadToml } {
+    let document = parse_toml(text)?
+    let names: Vec<str> = Vec.new()
+    for table in ["packages", "dev-packages"] {
+        if table_get(document, table) is .Some(.Table { entries }) {
+            for entry in entries {
+                names.push(join_separators(context.lib.lower(entry.key)))
+            }
+        }
+    }
+    sorted_unique(move names)
+}
+
+/// The entries of a `requirements*.txt`, comments and options aside.
+pub fn requirements_dependencies(text: str) -> Vec<str> {
+    let source: [u8] = text
+    let joined = std.bytes.Bytes.with_capacity(source.len())
+    loop (i: u64 = 0) {
+        if i >= source.len() { break }
+        if source[i] == '\\' {
+            if i + 1 < source.len() && source[i + 1] == '\n' { continue(i + 2) }
+            if i + 2 < source.len() && source[i + 1] == '\r' && source[i + 2] == '\n' { continue(i + 3) }
+        }
+        joined.push_byte(source[i])
+        continue(i + 1)
+    }
+    let names: Vec<str> = Vec.new()
+    let logical: [u8] = joined.view_of()
+    for bounds in split_lines(logical) {
+        if python_requirement_name(logical[bounds.0..bounds.1]) is .Some(name) { names.push(name.clone()) }
+    }
+    sorted_unique(move names)
+}

@@ -1,0 +1,218 @@
+/// The bounded text output. Mirrors `renderText.ts`.
+namespace context.stack
+
+/// The pieces joined with nothing between them.
+priv fn line(parts: Vec<std.bytes.Bytes>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for part in parts { out.push_bytes(part.view_of()) }
+    out
+}
+
+priv fn text(value: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(value.len())
+    out.push_str(value)
+    out
+}
+
+priv fn push_joined(mut out: std.bytes.Bytes, values: Vec<Vec<u8>>) {
+    for i in 0..values.len() {
+        if i > 0 { out.push_str(", ") }
+        out.push_bytes(values[i])
+    }
+}
+
+priv fn percentage(count: u64, total: u64) -> u64 {
+    if total == 0 { return 0 }
+    let share = count.to_f64() / total.to_f64() * 100.0
+    std.num.max((share + 0.5).floor().to_u64(), 1)
+}
+
+priv fn language_row(data: Snapshot, at: u64, total: u64, styler: context.lib.Styler, mut truncations: Vec<Truncation>) -> std.bytes.Bytes {
+    let name = output_value(data.languages[at].name, mut truncations)
+    let subject = std.text.from_utf8_lossy(name)
+    let count = cap_count(data.languages[at].locations.len(), LOCATIONS_PER_LANGUAGE, "languageLocationsOutput", mut truncations, .Some(subject))
+    let files = data.languages[at].files
+    let noun = if files == 1 { "file" } else { "files" }
+    let share = percentage(files, total)
+    let row = line([styler.label(name), text("  ${files} ${noun} (${share}%)  · ")])
+    if count == 0 {
+        row.push_str("(root)")
+    } else {
+        let locations: Vec<Vec<u8>> = Vec.new()
+        for i in 0..count { locations.push(output_value(data.languages[at].locations[i], mut truncations)) }
+        push_joined(mut row, locations)
+    }
+    row
+}
+
+priv fn ecosystem_row(ecosystem: Ecosystem, styler: context.lib.Styler, mut truncations: Vec<Truncation>) -> std.bytes.Bytes {
+    let name = output_value(ecosystem.name, mut truncations)
+    let subject = std.text.from_utf8_lossy(name)
+    let count = cap_count(ecosystem.manifests.len(), TEXT_MANIFESTS_PER_ECOSYSTEM, "ecosystemManifestOutput", mut truncations, .Some(subject))
+    let label = std.bytes.Bytes.new()
+    label.push_bytes(name)
+    label.push_byte(':')
+    let row = line([styler.label(label.view_of()), text(" ")])
+    let shown: Vec<Vec<u8>> = Vec.new()
+    for i in 0..count { shown.push(output_value(ecosystem.manifests[i], mut truncations)) }
+    let before = row.len()
+    push_joined(mut row, shown)
+    if row.len() == before { row.push_str("(none)") }
+    let extra = ecosystem.manifests.len() - count
+    if extra > 0 { row.push_str(" (+${extra} more)") }
+    row
+}
+
+priv fn tool_row(tool: Tool, styler: context.lib.Styler, mut truncations: Vec<Truncation>) -> std.bytes.Bytes {
+    let name = output_value(tool.name, mut truncations)
+    let subject = std.text.from_utf8_lossy(name)
+    let count = cap_count(tool.evidence.len(), TEXT_EVIDENCE_PER_TOOL, "toolingEvidenceOutput", mut truncations, .Some(subject))
+    let row = line([styler.label(name), text("  ")])
+    let written: u64 = 0
+    for bit in 0..KIND_NAMES.len() {
+        if (tool.kinds & (1u16 << bit.to_u16())) != 0 {
+            if written > 0 { row.push_str(", ") }
+            row.push_str(KIND_NAMES[bit])
+            written += 1
+        }
+    }
+    if count > 0 {
+        let evidence: Vec<Vec<u8>> = Vec.new()
+        for i in 0..count { evidence.push(output_value(tool.evidence[i], mut truncations)) }
+        let joined = std.bytes.Bytes.new()
+        push_joined(mut joined, evidence)
+        row.push_str("  · ")
+        let dimmed = styler.dim(joined.view_of())
+        row.push_bytes(dimmed.view_of())
+    }
+    row
+}
+
+priv fn indented(row: std.bytes.Bytes) -> std.bytes.Bytes { line([text("  "), row.clone()]) }
+
+priv fn kind_name(kind: u16) -> str {
+    for bit in 0..KIND_NAMES.len() {
+        if kind == 1u16 << bit.to_u16() { return KIND_NAMES[bit].clone() }
+    }
+    ""
+}
+
+/// Tools under the first kind of theirs in the display order.
+priv fn tooling_rows(tools: Vec<Tool>, count: u64, styler: context.lib.Styler, mut truncations: Vec<Truncation>) -> Vec<std.bytes.Bytes> {
+    let rows: Vec<std.bytes.Bytes> = Vec.new()
+    let shown = std.BTreeSet.new<u64>()
+    for kind in KIND_ORDER {
+        let group: Vec<u64> = Vec.new()
+        for i in 0..count {
+            if !shown.contains(i) && (tools[i].kinds & kind) != 0 { group.push(i) }
+        }
+        if group.is_empty() { continue }
+        let heading = "${kind_name(kind)}:"
+        rows.push(styler.heading(heading))
+        for i in group {
+            rows.push(indented(tool_row(tools[i], styler, mut truncations)))
+            let _ = shown.insert(i)
+        }
+    }
+    rows
+}
+
+priv fn section(mut lines: Vec<std.bytes.Bytes>, styler: context.lib.Styler, title: str, count: u64, move rows: Vec<std.bytes.Bytes>) {
+    let heading = "${title} (${count}):"
+    lines.push(styler.heading(heading))
+    if rows.is_empty() {
+        lines.push(text("  (none detected)"))
+    } else {
+        for row in rows { lines.push(indented(row)) }
+    }
+    lines.push(text(""))
+}
+
+priv fn truncation_row(entry: Truncation) -> std.bytes.Bytes {
+    let row = text("${entry.reason}: limit=${entry.limit}")
+    if entry.observed is .Some(observed) { row.push_str(" observed=${observed}") }
+    if entry.omitted is .Some(omitted) { row.push_str(" omitted=${omitted}") }
+    if entry.subject is .Some(subject) { row.push_str(" subject=${subject}") }
+    row
+}
+
+/// The text output, its final newline included.
+pub fn render_text(data: Snapshot, styler: context.lib.Styler) -> std.bytes.Bytes {
+    let truncations = output_truncations(data.truncations)
+
+    let language_count = cap_count(data.languages.len(), LANGUAGES, "languagesOutput", mut truncations, .None)
+    let ecosystem_count = cap_count(data.ecosystems.len(), ECOSYSTEMS, "ecosystemsOutput", mut truncations, .None)
+    let tool_count = cap_count(data.tooling.len(), TOOLING, "toolingOutput", mut truncations, .None)
+    let framework_count = cap_count(data.frameworks.len(), FRAMEWORKS, "frameworksOutput", mut truncations, .None)
+    let warning_count = cap_count(data.warnings.len(), WARNINGS, "warnings", mut truncations, .None)
+
+    let lines: Vec<std.bytes.Bytes> = Vec.new()
+    let name = output_value(data.name, mut truncations)
+    let root = output_value(data.root, mut truncations)
+    let header = line([styler.heading("Stack:"), text(" ")])
+    header.push_bytes(name)
+    header.push_str(" (")
+    header.push_bytes(root)
+    header.push_byte(')')
+    lines.push(header)
+    lines.push(text("${data.scanned_files} files scanned"))
+    lines.push(text(""))
+
+    let total: u64 = 0
+    for language in data.languages { total += language.files }
+
+    let rows: Vec<std.bytes.Bytes> = Vec.new()
+    for i in 0..language_count { rows.push(language_row(data, i, total, styler, mut truncations)) }
+    section(mut lines, styler, "Languages", data.languages.len(), move rows)
+
+    let ecosystem_rows: Vec<std.bytes.Bytes> = Vec.new()
+    for i in 0..ecosystem_count { ecosystem_rows.push(ecosystem_row(data.ecosystems[i], styler, mut truncations)) }
+    section(mut lines, styler, "Ecosystems", data.ecosystems.len(), move ecosystem_rows)
+
+    section(mut lines, styler, "Tooling", data.tooling.len(), tooling_rows(data.tooling, tool_count, styler, mut truncations))
+
+    let framework_rows: Vec<std.bytes.Bytes> = Vec.new()
+    for i in 0..framework_count {
+        let framework_name = output_value(data.frameworks[i].name, mut truncations)
+        let via = output_value(data.frameworks[i].via, mut truncations)
+        framework_rows.push(line([styler.label(framework_name), text("  "), styler.dim(via)]))
+    }
+    section(mut lines, styler, "Frameworks", data.frameworks.len(), move framework_rows)
+
+    let warning_lines: Vec<std.bytes.Bytes> = Vec.new()
+    for i in 0..warning_count {
+        let marked = text("! ")
+        marked.push_bytes(output_value(data.warnings[i], mut truncations))
+        warning_lines.push(styler.warn(marked.view_of()))
+    }
+
+    if !truncations.is_empty() {
+        let truncation_rows: Vec<std.bytes.Bytes> = Vec.new()
+        for entry in capped_truncations(truncations) { truncation_rows.push(truncation_row(entry)) }
+        section(mut lines, styler, "Truncations", truncations.len(), move truncation_rows)
+    }
+
+    if !warning_lines.is_empty() {
+        for warning in warning_lines { lines.push(warning.clone()) }
+        lines.push(text(""))
+    }
+
+    lines.push(styler.markdown("Use --json for the structured stack-context payload. `context stack --help` lists all flags."))
+
+    let rendered = std.bytes.Bytes.new()
+    for i in 0..lines.len() {
+        if i > 0 { rendered.push_byte('\n') }
+        rendered.push_bytes(lines[i].view_of())
+    }
+    rendered.push_byte('\n')
+
+    let observed = rendered.len()
+    if observed <= TEXT_OUTPUT_BYTES { return rendered }
+    let omitted = observed - TEXT_OUTPUT_BYTES
+    let suffix = "\nTruncations (1):\n  textOutputBytes: limit=${TEXT_OUTPUT_BYTES} observed=${observed} omitted=${omitted}\n"
+    let keep = context.lib.truncated_len(rendered.view_of(), TEXT_OUTPUT_BYTES - suffix.len())
+    let cut = std.bytes.Bytes.with_capacity(TEXT_OUTPUT_BYTES)
+    cut.push_bytes(rendered.view_of()[0..keep])
+    cut.push_str(suffix)
+    cut
+}

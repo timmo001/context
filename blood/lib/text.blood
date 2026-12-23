@@ -1,0 +1,209 @@
+/// Text handling that matches the JavaScript original. Strings built from repository files are
+/// bytes here: WTF-8, so a lone surrogate from a JSON escape survives until it is written out.
+namespace context.lib
+
+/// The length in bytes of the JavaScript whitespace character (`\s`, `trim`) at `at`, else 0.
+pub fn space_len(s: [u8], at: u64) -> u64 {
+    let b = s[at]
+    if b == ' ' || (b >= 9 && b <= 13) { return 1 }
+    if b < 0xC2 { return 0 }
+    if b == 0xC2 {
+        return if at + 1 < s.len() && s[at + 1] == 0xA0 { 2 } else { 0 }
+    }
+    if at + 2 >= s.len() { return 0 }
+    let x = s[at + 1]
+    let y = s[at + 2]
+    let found = if b == 0xE1 {
+        x == 0x9A && y == 0x80
+    } else if b == 0xE2 {
+        (x == 0x80 && ((y >= 0x80 && y <= 0x8A) || y == 0xA8 || y == 0xA9 || y == 0xAF)) || (x == 0x81 && y == 0x9F)
+    } else if b == 0xE3 {
+        x == 0x80 && y == 0x80
+    } else {
+        b == 0xEF && x == 0xBB && y == 0xBF
+    }
+    if found { 3 } else { 0 }
+}
+
+/// The first offset at or past `at` that doesn't start a JavaScript whitespace character.
+pub fn skip_space(s: [u8], at: u64) -> u64 {
+    loop (i: u64 = at) {
+        if i >= s.len() { break i }
+        let n = space_len(s, i)
+        if n == 0 { break i }
+        continue(i + n)
+    }
+}
+
+/// The length of the line terminator (what `.` and `$` stop at) at `at`, else 0.
+pub fn terminator_len(s: [u8], at: u64) -> u64 {
+    let b = s[at]
+    if b == '\n' || b == '\r' { return 1 }
+    if b == 0xE2 && at + 2 < s.len() && s[at + 1] == 0x80 && (s[at + 2] == 0xA8 || s[at + 2] == 0xA9) {
+        return 3
+    }
+    0
+}
+
+pub fn has_terminator(s: [u8], from: u64) -> bool {
+    loop (i: u64 = from) {
+        if i >= s.len() { break false }
+        if terminator_len(s, i) > 0 { break true }
+        continue(i + 1)
+    }
+}
+
+/// `String.prototype.trim`.
+pub fn trim(s: [u8]) -> [u8] from { s } {
+    let start = skip_space(s, 0)
+    let end = loop (e: u64 = s.len()) {
+        if e <= start { break start }
+        if space_len(s, e - 1) == 1 { continue(e - 1) }
+        if e >= start + 2 && space_len(s, e - 2) == 2 { continue(e - 2) }
+        if e >= start + 3 && space_len(s, e - 3) == 3 { continue(e - 3) }
+        break e
+    }
+    s[start..end]
+}
+
+/// `toLowerCase`: `İ` is the one character whose full mapping can leave an ASCII letter behind.
+pub fn lower(s: str) -> str {
+    if s.contains("\u{130}") {
+        std.text.lower(s.replace("\u{130}", "i\u{307}"))
+    } else {
+        std.text.lower(s)
+    }
+}
+
+/// The code point starting at `at` in WTF-8 text, and its length.
+pub fn code_point(s: [u8], at: u64) -> (u32, u64) {
+    let b = s[at].to_u32()
+    if b < 0x80 { return (b, 1) }
+    let len: u64 = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else { 2 }
+    let first = if len == 4 { b & 0x07 } else if len == 3 { b & 0x0F } else { b & 0x1F }
+    let c = loop (i: u64 = 1, value: u32 = first) {
+        if i >= len || at + i >= s.len() { break value }
+        continue(i + 1, (value << 6) | (s[at + i].to_u32() & 0x3F))
+    }
+    (c, len)
+}
+
+/// A code point's place in UTF-16 code unit order.
+priv fn unit_key(c: u32) -> u64 {
+    if c >= 0x10000 {
+        let high = 0xD800 + ((c - 0x10000) >> 10)
+        let low = 0xDC00 + (c & 0x3FF)
+        (high.to_u64() << 16) | low.to_u64()
+    } else {
+        c.to_u64() << 16
+    }
+}
+
+/// The order of `Array.prototype.sort` with no argument: UTF-16 code units.
+pub fn utf16_cmp(a: [u8], b: [u8]) -> Ordering {
+    let shared = std.bytes.common_prefix_len(a, b)
+    if shared == a.len() || shared == b.len() {
+        return a.len().cmp(b.len())
+    }
+    let start = loop (i: u64 = shared) {
+        if i == 0 || (a[i] & 0xC0) != 0x80 { break i }
+        continue(i - 1)
+    }
+    let (left, _) = code_point(a, start)
+    let (right, _) = code_point(b, start)
+    unit_key(left).cmp(unit_key(right))
+}
+
+priv fn push_hex(mut out: std.bytes.Bytes, value: u32, digits: u32) {
+    for i in 0..digits {
+        let nibble = ((value >> ((digits - 1 - i) * 4)) & 0xF).to_u8()
+        out.push_byte(if nibble < 10 { '0' + nibble } else { 'a' + (nibble - 10) })
+    }
+}
+
+/// `\uXXXX`, as JSON and the control escaper write it.
+pub fn push_unicode_escape(mut out: std.bytes.Bytes, value: u32) {
+    out.push_str("\\u")
+    push_hex(mut out, value, 4)
+}
+
+/// Escapes terminal and bidirectional control characters in untrusted text.
+pub fn escape_controls(s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    loop (i: u64 = 0) {
+        if i >= s.len() { break }
+        let b = s[i]
+        if b < 0x20 || b == 0x7F {
+            if b == '\n' {
+                out.push_str("\\n")
+            } else if b == '\r' {
+                out.push_str("\\r")
+            } else if b == '\t' {
+                out.push_str("\\t")
+            } else if b == 8 {
+                out.push_str("\\b")
+            } else if b == 12 {
+                out.push_str("\\f")
+            } else {
+                out.push_str("\\x")
+                push_hex(mut out, b.to_u32(), 2)
+            }
+            continue(i + 1)
+        }
+        if b == 0xC2 && i + 1 < s.len() && s[i + 1] < 0xA0 {
+            out.push_str("\\x")
+            push_hex(mut out, s[i + 1].to_u32(), 2)
+            continue(i + 2)
+        }
+        if b == 0xE2 && i + 2 < s.len() {
+            let x = s[i + 1]
+            let y = s[i + 2]
+            if (x == 0x80 && y >= 0xAA && y <= 0xAE) || (x == 0x81 && y >= 0xA6 && y <= 0xA9) {
+                let (c, _) = code_point(s, i)
+                push_unicode_escape(mut out, c)
+                continue(i + 3)
+            }
+        }
+        out.push_byte(b)
+        continue(i + 1)
+    }
+    out
+}
+
+/// How many bytes of `s` `truncateUtf8` keeps: a character boundary at or under `limit`.
+pub fn truncated_len(s: [u8], limit: u64) -> u64 {
+    if s.len() <= limit { return s.len() }
+    let cut = loop (i: u64 = limit) {
+        if i == 0 || (s[i] & 0xC0) != 0x80 { break i }
+        continue(i - 1)
+    }
+    // The original counts in UTF-16 units, so it can stop between the halves of a pair and then
+    // drop the half; only when it doesn't can a lone high surrogate be its last unit.
+    let halved = s[cut] >= 0xF0 && cut + 3 <= limit
+    if !halved && cut >= 3 && s[cut - 3] == 0xED && s[cut - 2] >= 0xA0 && s[cut - 2] <= 0xAF {
+        cut - 3
+    } else {
+        cut
+    }
+}
+
+/// Lone surrogates as `U+FFFD`, which is how they reach a terminal.
+pub fn replace_surrogates(mut text: std.bytes.Bytes) {
+    let bytes = text.slice_mut(0, text.len())
+    loop (i: u64 = 0) {
+        if i + 2 >= bytes.len() { break }
+        if bytes[i] == 0xED && bytes[i + 1] >= 0xA0 {
+            bytes[i] = 0xEF
+            bytes[i + 1] = 0xBF
+            bytes[i + 2] = 0xBD
+            continue(i + 3)
+        }
+        continue(i + 1)
+    }
+}
+
+/// `new TextDecoder().decode`: invalid bytes become `U+FFFD` and one leading BOM is dropped.
+pub fn decode_utf8(bytes: [u8]) -> str {
+    let start: u64 = if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF { 3 } else { 0 }
+    std.text.from_utf8_lossy(bytes[start..bytes.len()])
+}

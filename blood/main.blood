@@ -1,0 +1,38 @@
+/// The `context` command. Only `stack` is ported; the rest stay in the TypeScript version.
+namespace context
+
+priv fn fail_with(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(message)
+    1
+}
+
+priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.is_empty() || args[0] != "stack" {
+        let given = if args.is_empty() { "context" } else { "context ${args[0]}" }
+        return fail_with("${given}: not in the Blood version yet; use the TypeScript context.")
+    }
+
+    let rest: Vec<str> = Vec.new()
+    for i in 1..args.len() { rest.push(args[i].clone()) }
+
+    let parsed = try context.cli.parse_args(context.stack.stack_command_spec(), rest)
+    match move parsed {
+        .Err(error) => fail_with("${error.message}\nRun 'context --help' to see available commands."),
+        .Ok(found) => {
+            let ran = try context.stack.run_stack(found)
+            match move ran {
+                .Err(error) => fail_with("context stack: ${error.kind}"),
+                .Ok(out) => {
+                    // A reader that closed early, as `head` does, isn't a failure.
+                    let _ = try std.sys.Stdio.write_out(out.view_of())
+                    0
+                },
+            }
+        },
+    }
+}
+
+fn main() -> u8 {
+    provide { std.sys.Host } { run() }
+}

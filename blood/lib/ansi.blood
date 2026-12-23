@@ -1,0 +1,48 @@
+/// The terminal styles of the text output.
+namespace context.lib
+
+pub struct Styler {
+    pub colour: bool,
+}
+
+priv fn wrap(s: Styler, codes: str, text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 16)
+    if s.colour { out.push_str(codes) }
+    out.push_bytes(text)
+    if s.colour { out.push_str("\u{1b}[0m") }
+    out
+}
+
+pub fn Styler.heading(s: Styler, text: [u8]) -> std.bytes.Bytes { wrap(s, "\u{1b}[1m\u{1b}[36m", text) }
+
+pub fn Styler.label(s: Styler, text: [u8]) -> std.bytes.Bytes { wrap(s, "\u{1b}[1m", text) }
+
+pub fn Styler.command(s: Styler, text: [u8]) -> std.bytes.Bytes { wrap(s, "\u{1b}[32m", text) }
+
+pub fn Styler.dim(s: Styler, text: [u8]) -> std.bytes.Bytes { wrap(s, "\u{1b}[2m", text) }
+
+pub fn Styler.warn(s: Styler, text: [u8]) -> std.bytes.Bytes { wrap(s, "\u{1b}[33m", text) }
+
+/// Markdown inline code spans in the command style.
+pub fn Styler.markdown(s: Styler, text: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 16)
+    if !s.colour {
+        out.push_bytes(text)
+        return out
+    }
+    let n = text.len()
+    loop (i: u64 = 0) {
+        if i >= n { break }
+        if text[i] == '`' {
+            let close = std.bytes.find_byte(text, i + 1, n, '`')
+            if close < n && close > i + 1 {
+                let span = s.command(text[i + 1..close])
+                out.push_bytes(span.view_of())
+                continue(close + 1)
+            }
+        }
+        out.push_byte(text[i])
+        continue(i + 1)
+    }
+    out
+}

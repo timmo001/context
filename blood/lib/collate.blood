@@ -1,0 +1,183 @@
+/// `String.prototype.localeCompare` under ICU's root collation: punctuation, then digits, then
+/// letters, with accents deciding only between equal letters and case only after that.
+///
+/// Printable and control ASCII is exact. Beyond it, Latin-1 and Latin Extended-A letters sort
+/// with their base letter, other letters keep code point order after `z`, and other punctuation
+/// and symbols keep code point order before `$`.
+namespace context.lib
+
+/// ASCII punctuation and symbols in collation order.
+priv const PUNCTUATION: str = "\t\n\u{b}\u{c}\r _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$"
+
+// The letters of U+00C0 to U+017F without their accents ('.' for those that don't split), and
+// each accent's rank as a letter from 'a'.
+priv const BASES: str = "AAAAAA.CEEEEIIII.NOOOOO..UUUUY..aaaaaa.ceeeeiiii.nooooo..uuuuy.yAaAaAaCcCcCcCcDd..EeEeEeEeEeGgGgGgGgHh..IiIiIiIiI...JjKk.LlLlLl....NnNnNn...OoOoOo..RrRrRrSsSsSsSsTtTt..UuUuUuUuUuUuWwYyYZzZzZz."
+priv const ACCENTS: str = "badigf.kbadgbadg.ibadig..badga..badigf.kbadgbadg.ibadig..badga.gmmccllaaddjjeeee..mmccjjlleeddccjjkkdd..iimmccllj...ddkk.aakkee....aakkee...mmcchh..aakkeeaaddkkeekkee..iimmccffhhllddddgaajjee."
+
+/// The combining marks of U+0300 to U+036F that the table above uses, in rank order.
+priv const MARKS: [u32; 13] = [0x301, 0x300, 0x306, 0x302, 0x30C, 0x30A, 0x308, 0x30B, 0x303, 0x307, 0x327, 0x328, 0x304]
+
+priv const GROUP_PUNCTUATION: u64 = 1
+priv const GROUP_SYMBOL: u64 = 2
+priv const GROUP_CURRENCY: u64 = 4
+priv const GROUP_DIGIT: u64 = 6
+priv const GROUP_LETTER: u64 = 7
+priv const GROUP_OTHER: u64 = 8
+priv const GROUP_LAST: u64 = 9
+
+/// One string's weights at the three levels that are compared in turn.
+priv struct Weights {
+    primary: Vec<u64>,
+    secondary: Vec<u32>,
+    tertiary: Vec<u8>,
+}
+
+priv fn weight(group: u64, value: u64) -> u64 { (group << 32) | value }
+
+priv fn add(mut w: Weights, primary: u64, tertiary: u8) {
+    w.primary.push(primary)
+    w.secondary.push(1)
+    w.tertiary.push(tertiary)
+}
+
+priv fn add_letter(mut w: Weights, letter: u8, variant: u64) {
+    let upper = letter >= 'A' && letter <= 'Z'
+    let index = if upper { letter - 'A' } else { letter - 'a' }
+    add(mut w, weight(GROUP_LETTER, index.to_u64() * 8 + variant), if upper { 1 } else { 0 })
+}
+
+priv fn add_ascii(mut w: Weights, b: u8) {
+    if b >= '0' && b <= '9' {
+        add(mut w, weight(GROUP_DIGIT, b.to_u64()), 0)
+        return
+    }
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+        add_letter(mut w, b, 0)
+        return
+    }
+    let order: [u8] = PUNCTUATION
+    let at = std.bytes.find_byte(order, 0, order.len(), b)
+    // The other control characters carry no weight at all.
+    if at < order.len() {
+        let group = if b == '$' { GROUP_CURRENCY } else { GROUP_PUNCTUATION }
+        add(mut w, weight(group, at * 2), 0)
+    }
+}
+
+priv fn mark_rank(c: u32) -> u32 {
+    for i in 0..MARKS.len() {
+        if MARKS[i] == c { return i.to_u32() + 2 }
+    }
+    c - 0x300 + 20
+}
+
+priv fn is_ignorable(c: u32) -> bool {
+    (c >= 0x80 && c <= 0x9F) || c == 0xAD || c == 0x34F || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
+}
+
+priv fn add_wide(mut w: Weights, c: u32) {
+    if c == 0x85 {
+        let order: [u8] = PUNCTUATION
+        add(mut w, weight(GROUP_PUNCTUATION, std.bytes.find_byte(order, 0, order.len(), '\r') * 2 + 1), 0)
+        return
+    }
+    if is_ignorable(c) { return }
+    if c >= 0x300 && c <= 0x36F {
+        w.secondary.push(mark_rank(c))
+        return
+    }
+    if c == 0xA0 || (c >= 0x2000 && c <= 0x200A) {
+        let order: [u8] = PUNCTUATION
+        add(mut w, weight(GROUP_PUNCTUATION, std.bytes.find_byte(order, 0, order.len(), ' ') * 2), 1)
+        return
+    }
+    if c >= 0xC0 && c <= 0x17F {
+        let at = c.to_u64() - 0xC0
+        let base = BASES.byte(at)
+        if base != '.' {
+            add_letter(mut w, base, 0)
+            w.secondary.push((ACCENTS.byte(at) - 'a').to_u32() + 2)
+            return
+        }
+    }
+    if c == 0xDF {
+        add_letter(mut w, 's', 0)
+        w.secondary.push(40)
+        add_letter(mut w, 's', 0)
+        return
+    }
+    if c == 0xE6 || c == 0xC6 {
+        add(mut w, weight(GROUP_LETTER, 1), if c == 0xC6 { 1 } else { 0 })
+        return
+    }
+    if c == 0x111 || c == 0x110 {
+        add(mut w, weight(GROUP_LETTER, 3 * 8 + 1), if c == 0x110 { 1 } else { 0 })
+        return
+    }
+    if c == 0xF0 || c == 0xD0 {
+        add(mut w, weight(GROUP_LETTER, 3 * 8 + 2), if c == 0xD0 { 1 } else { 0 })
+        return
+    }
+    if c == 0x142 || c == 0x141 {
+        add(mut w, weight(GROUP_LETTER, 11 * 8 + 1), if c == 0x141 { 1 } else { 0 })
+        return
+    }
+    if c == 0xF8 || c == 0xD8 {
+        add(mut w, weight(GROUP_LETTER, 14 * 8 + 1), if c == 0xD8 { 1 } else { 0 })
+        return
+    }
+    if c >= 0x20A0 && c <= 0x20CF {
+        add(mut w, weight(GROUP_CURRENCY, c.to_u64() * 2 + 1000), 0)
+        return
+    }
+    if c == 0xFFFD {
+        add(mut w, weight(GROUP_LAST, 0), 0)
+        return
+    }
+    if (c >= 0xA1 && c <= 0xBF) || c == 0xD7 || c == 0xF7 || (c >= 0x2010 && c <= 0x2BFF) || (c >= 0x3000 && c <= 0x303F) || c >= 0x1F000 && c < 0x20000 {
+        add(mut w, weight(GROUP_SYMBOL, c.to_u64()), 0)
+        return
+    }
+    let owned = ""
+    std.text.push_char(mut owned, std.text.Char.check(c) ?? std.text.Char(0xFFFD))
+    let folded = std.text.lower(owned)
+    let small = std.text.decode_char(folded, 0).c
+    let group = if c == 0xFE || c == 0xDE { GROUP_OTHER - 1 } else { GROUP_OTHER }
+    let value = if group == GROUP_OTHER { small.to_u64() } else { 26 * 8 }
+    add(mut w, weight(group, value), if small == c { 0 } else { 1 })
+}
+
+priv fn weights(s: [u8]) -> Weights {
+    let w = Weights { primary: Vec.with_capacity(s.len()), secondary: Vec.with_capacity(s.len()), tertiary: Vec.with_capacity(s.len()) }
+    loop (i: u64 = 0) {
+        if i >= s.len() { break }
+        if s[i] < 0x80 {
+            add_ascii(mut w, s[i])
+            continue(i + 1)
+        }
+        let (c, len) = code_point(s, i)
+        add_wide(mut w, c)
+        continue(i + len)
+    }
+    w
+}
+
+priv fn compare<T: std.Ord>(a: Vec<T>, b: Vec<T>) -> Ordering {
+    let shared = std.num.min(a.len(), b.len())
+    for i in 0..shared {
+        let order = a[i].cmp(b[i])
+        if !(order is .Equal) { return order }
+    }
+    a.len().cmp(b.len())
+}
+
+/// The order of `a.localeCompare(b)`.
+pub fn locale_cmp(a: [u8], b: [u8]) -> Ordering {
+    let left = weights(a)
+    let right = weights(b)
+    let primary = compare(left.primary, right.primary)
+    if !(primary is .Equal) { return primary }
+    let secondary = compare(left.secondary, right.secondary)
+    if !(secondary is .Equal) { return secondary }
+    compare(left.tertiary, right.tertiary)
+}

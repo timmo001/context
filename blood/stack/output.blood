@@ -1,0 +1,61 @@
+/// What both renderers do to values and lists before writing them.
+namespace context.stack
+
+priv fn truncation(reason: str, limit: u64, observed: u64, omitted: u64, move subject: Option<str>) -> Truncation {
+    Truncation { reason: reason.clone(), limit, observed: .Some(observed), omitted: .Some(omitted), subject }
+}
+
+priv fn prefix(bytes: [u8], len: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(len)
+    out.push_bytes(bytes[0..len])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// A repository value with its control characters escaped, cut to the value cap.
+pub fn output_value(value: [u8], mut truncations: Vec<Truncation>) -> Vec<u8> {
+    let escaped = context.lib.escape_controls(value)
+    let observed = escaped.len()
+    if observed <= OUTPUT_VALUE_BYTES { return std.bytes.Bytes.into_vec(move escaped) }
+    let _ = merge_truncation(mut truncations, truncation("outputValueBytes", OUTPUT_VALUE_BYTES, observed, observed - OUTPUT_VALUE_BYTES, .None))
+    prefix(escaped.view_of(), context.lib.truncated_len(escaped.view_of(), OUTPUT_VALUE_BYTES))
+}
+
+/// How many of `len` entries the list cap keeps, recording what it drops.
+pub fn cap_count(len: u64, limit: u64, reason: str, mut truncations: Vec<Truncation>, move subject: Option<str>) -> u64 {
+    if len <= limit { return len }
+    let _ = merge_truncation(mut truncations, truncation(reason, limit, len, len - limit, subject))
+    limit
+}
+
+/// The collected truncations as they go into the output, their subjects made safe.
+pub fn output_truncations(collected: Vec<Truncation>) -> Vec<Truncation> {
+    let truncations: Vec<Truncation> = Vec.new()
+    for entry in collected {
+        let copy = entry.clone()
+        if copy.subject is .Some(subject) {
+            let safe = output_value(subject, mut truncations)
+            copy.subject = .Some(std.text.from_utf8_lossy(safe))
+        }
+        let _ = merge_truncation(mut truncations, move copy)
+    }
+    truncations
+}
+
+/// The truncations sorted by reason and subject, with their own list cap.
+pub fn capped_truncations(truncations: Vec<Truncation>) -> Vec<Truncation> {
+    let ordered = truncations.clone()
+    ordered.sort_by({ (a: Truncation, b: Truncation) -> Ordering =>
+        match context.lib.locale_cmp(a.reason, b.reason) {
+            .Equal => match context.lib.locale_cmp(a.subject ?? "", b.subject ?? "") {
+                .Equal => a.limit.cmp(b.limit),
+                other => other,
+            },
+            other => other,
+        }
+    })
+    let count = ordered.len()
+    if count <= TRUNCATION_REASONS { return ordered }
+    ordered.truncate(TRUNCATION_REASONS - 1)
+    ordered.push(truncation("truncationReasonsOutput", TRUNCATION_REASONS, count, count - TRUNCATION_REASONS + 1, .None))
+    ordered
+}
