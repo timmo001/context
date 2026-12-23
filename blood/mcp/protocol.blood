@@ -32,6 +32,8 @@ priv struct Job {
     arguments: Vec<u8>,
     uri: Vec<u8>,
     protocol: str,
+    /// Which of the session's requests this is, set as it starts.
+    number: u64 = 0,
 }
 
 priv fn open_reply(id: str) -> std.bytes.Bytes {
@@ -338,11 +340,45 @@ priv fn request_key(id: Vec<u8>) -> str {
     }
 }
 
+/// Whether `value` is a number too large to hold, which the original reads as `null`.
+priv fn is_unbounded(value: Vec<u8>) -> bool {
+    let at: u64 = 0
+    let finite = true
+    let read = try { context.lib.json_skip(value.view_of(), mut at, mut finite)? }
+    read.is_ok() && !finite
+}
+
 priv fn method_name(value: Vec<u8>) -> str {
     if value[0] == '"' { return context.lib.well_formed((context.lib.json_text(value.view_of()) ?? []).view_of()) }
     if value[0] == '{' { return "[object Object]" }
-    if value[0] == '[' { return "" }
+    if value[0] == '[' { return joined_items(value) }
+    if is_unbounded(value) { return "null" }
     context.lib.decode_utf8(value.view_of())
+}
+
+/// An array given as the method, as JavaScript's `String` writes it: the items at any depth
+/// with commas between them, `null` writing nothing.
+priv fn joined_items(value: Vec<u8>) -> str {
+    let out = std.bytes.Bytes.new()
+    let s = value.view_of()
+    let at = context.lib.json_space(s, 0)
+    while at < s.len() {
+        if s[at] == '[' || s[at] == ']' {
+            at += 1
+        } else if s[at] == ',' {
+            out.push_byte(',')
+            at += 1
+        } else {
+            let from = at
+            let finite = true
+            let read = try { context.lib.json_skip(s, mut at, mut finite)? }
+            if read.is_err() { break }
+            let item = s[from..at].to_vec()
+            if !context.lib.same(item.view_of(), "null") && !is_unbounded(item) { out.push_str(method_name(item)) }
+        }
+        at = context.lib.json_space(s, at)
+    }
+    context.lib.decode_utf8(out.view_of())
 }
 
 priv fn cancellation(message: Vec<context.lib.Member>) -> Action {
@@ -370,7 +406,7 @@ priv fn receive(line: [u8], mut protocol: str) -> Action {
         if method == "notifications/cancelled" { return cancellation(message) }
         return .Ignore
     }
-    let empty = context.lib.same(raw_id.view_of(), "null")
+    let empty = context.lib.same(raw_id.view_of(), "null") || (is_token(raw_id) && is_unbounded(raw_id))
     if !empty && !is_token(raw_id) { return failed("null", INTERNAL_ERROR, "Internal error") }
     let id: str = if empty { "\"\"" } else { context.lib.decode_utf8(raw_id.view_of()) }
     if !known_method(method) { return failed(id, METHOD_NOT_FOUND, "Method not found: $method") }

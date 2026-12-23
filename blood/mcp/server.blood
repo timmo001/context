@@ -6,10 +6,25 @@ namespace context.mcp
 priv const WATCH_MS: i64 = 5
 priv const SIGNAL_CHECK_NS: u64 = 200_000_000
 
-/// The requests running, and those of them the client has cancelled.
+/// The requests running, each by the number it was started with.
 priv struct Requests {
-    running: std.BTreeSet<str>,
-    cancelled: std.BTreeSet<str>,
+    /// The one each id is of, until it is answered or cancelled.
+    running: std.BTreeMap<str, u64>,
+    /// Those the client cancelled that haven't ended.
+    cancelled: std.BTreeSet<u64>,
+    /// The tasks that have ended and are still to be joined.
+    ended: std.BTreeSet<u64>,
+}
+
+/// A request's task, until it is joined.
+priv linear struct Forked {
+    number: u64,
+    task: std.tasks.Task<(), std.tasks.NoError>,
+}
+
+priv fn join(move forked: Forked) needs { std.tasks.Tasks } {
+    let Forked { number: _, task } = move forked
+    std.tasks.Task.join_ok(move task)
 }
 
 priv struct Shared {
@@ -33,36 +48,69 @@ priv fn send(shared: Shared, line: [u8]) needs { std.sys.Stdio } {
     }
 }
 
-priv fn is_cancelled(shared: Shared, key: str) -> bool {
-    shared.stopping.load(.SeqCst) || shared.requests.with { requests => requests.cancelled.contains(key) }
+priv fn is_cancelled(shared: Shared, number: u64) -> bool {
+    shared.stopping.load(.SeqCst) || shared.requests.with { requests => requests.cancelled.contains(number) }
 }
 
 /// Answers `job`, unless it is cancelled first.
 priv fn answer(shared: Shared, job: Job, finished: std.sync.Atomic<bool>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let line = run_job(job, shared.limits)
-    if !std.tasks.scope_cancelled() && !is_cancelled(shared, job.key) { send(shared, line.view_of()) }
+    if !std.tasks.scope_cancelled() && !shared.stopping.load(.SeqCst) {
+        // The id is free before the reply goes, so a client may use it again once it has it.
+        let wanted = shared.requests.with { mut requests =>
+            if requests.cancelled.contains(job.number) {
+                false
+            } else {
+                let _ = requests.running.remove(job.key)
+                true
+            }
+        }
+        if wanted { send(shared, line.view_of()) }
+    }
     finished.store(true, .SeqCst)
     true
 }
 
 /// Ends, cancelling the job beside it, once the client asks.
-priv fn watch(shared: Shared, key: str, finished: std.sync.Atomic<bool>) -> bool needs { std.tasks.Tasks } {
-    while !finished.load(.SeqCst) && !is_cancelled(shared, key) {
+priv fn watch(shared: Shared, number: u64, finished: std.sync.Atomic<bool>) -> bool needs { std.tasks.Tasks } {
+    while !finished.load(.SeqCst) && !is_cancelled(shared, number) {
         let slept = try std.tasks.sleep(std.time.millis(WATCH_MS))
         if slept.is_err() { break }
     }
     false
 }
 
-priv fn serve_job(shared: Shared) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    // Each task takes one of the jobs queued for them.
-    let .Ok(job) = shared.jobs.try_recv() else { return }
-    let finished = std.sync.Atomic.new(false)
-    let _ = race { answer(shared, job, finished), watch(shared, job.key, finished) }
-    shared.requests.with { mut requests =>
-        let _ = requests.running.remove(job.key)
-        let _ = requests.cancelled.remove(job.key)
+/// Runs the job next in line. `number` is this task's own, by which it says it has ended.
+priv fn serve_job(shared: Shared, number: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    // Each task takes one of the jobs queued for them, not always the one queued with it.
+    if shared.jobs.try_recv() is .Ok(job) {
+        let finished = std.sync.Atomic.new(false)
+        let _ = race { answer(shared, job, finished), watch(shared, job.number, finished) }
+        shared.requests.with { mut requests =>
+            let _ = requests.cancelled.remove(job.number)
+        }
     }
+    shared.requests.with { mut requests =>
+        let _ = requests.ended.insert(number)
+    }
+}
+
+/// Joins the tasks of the requests that have ended, so a long session doesn't hold them all,
+/// and gives back the rest.
+priv fn reap(shared: Shared, move tasks: Vec<Forked>) -> Vec<Forked> needs { std.tasks.Tasks } {
+    let ended = shared.requests.with { mut requests => std.mem.replace(mut requests.ended, std.BTreeSet.new<u64>()) }
+    if ended.is_empty() { return tasks }
+    let live = Vec.new_linear<Forked>()
+    loop {
+        let popped = try tasks.pop_linear()
+        match move popped {
+            .Ok(forked) => if ended.contains(forked.number) { join(move forked) } else { live.push_linear(move forked) },
+            .Err(_) => break,
+        }
+    }
+    // Empty by now, but linear, so it still has to be consumed.
+    tasks.drain_with { move forked => join(move forked) }
+    live
 }
 
 /// Takes a signal if one has come, and says whether the server is stopping.
@@ -73,13 +121,15 @@ priv fn stopping(shared: Shared, watcher: std.sys.SignalWatcher) -> bool needs {
 }
 
 /// Reads messages until the client closes stdin, and waits for the requests still running. A
-/// signal cancels them and ends the process with status 0, as it does the original.
+/// signal cancels them; either way the process then ends with status 0, as the original does.
 priv fn session(shared: Shared, watcher: std.sys.SignalWatcher) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let protocol: str = ""
     let pending = std.bytes.Bytes.new()
     scope {
-        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let tasks = Vec.new_linear<Forked>()
+        let started: u64 = 0
         loop {
+            tasks = reap(shared, move tasks)
             if stopping(shared, watcher) { break }
             let scanned = pending.len()
             // Only this thread reads stdin and the signals, so it waits for one a while at a time.
@@ -101,16 +151,29 @@ priv fn session(shared: Shared, watcher: std.sys.SignalWatcher) needs { std.os.L
                     .Ignore => {},
                     .Reply { line } => send(shared, line.view_of()),
                     .Cancel { key } => shared.requests.with { mut requests =>
-                        if requests.running.contains(key) {
-                            let _ = requests.cancelled.insert(key.clone())
+                        if requests.running.remove(key) is .Some(run) {
+                            let _ = requests.cancelled.insert(run)
                         }
                     },
                     .Run { job } => {
-                        shared.requests.with { mut requests =>
-                            let _ = requests.running.insert(job.key.clone())
+                        started += 1
+                        let number = started
+                        let queued = move job
+                        queued.number = number
+                        // As the original does, a request whose id is still running is dropped:
+                        // it isn't run or answered, and a cancel stops the one running.
+                        let taken = shared.requests.with { mut requests =>
+                            if requests.running.contains(queued.key) {
+                                true
+                            } else {
+                                requests.running.insert(queued.key.clone(), number)
+                                false
+                            }
                         }
-                        let _ = shared.jobs.try_send(move job)
-                        tasks.push_linear(fork { serve_job(shared) })
+                        if !taken {
+                            let _ = shared.jobs.try_send(move queued)
+                            tasks.push_linear(Forked { number, task: fork { serve_job(shared, number) } })
+                        }
                     },
                 }
             }
@@ -120,13 +183,13 @@ priv fn session(shared: Shared, watcher: std.sys.SignalWatcher) needs { std.os.L
                 pending = rest
             }
         }
-        while (shared.requests.with { requests => !requests.running.is_empty() }) {
+        while !tasks.is_empty() {
             let _ = stopping(shared, watcher)
             std.sys.Clock.sleep(std.time.millis(WATCH_MS))
+            tasks = reap(shared, move tasks)
         }
-        tasks.drain_with { move task => std.tasks.Task.join_ok(move task) }
+        tasks.drain_with { move forked => join(move forked) }
     }
-    std.sys.Process.exit(0)
 }
 
 /// Runs the server until the client disconnects.
@@ -135,7 +198,7 @@ pub fn serve() needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.
     let watcher = std.sys.Signals.open([.Int, .Term])?
     std.sys.Process.ignore_sigpipe()
     let shared = Shared {
-        requests: std.sync.Mutex.new(Requests { running: std.BTreeSet.new<str>(), cancelled: std.BTreeSet.new<str>() }),
+        requests: std.sync.Mutex.new(Requests { running: std.BTreeMap.new<str, u64>(), cancelled: std.BTreeSet.new<u64>(), ended: std.BTreeSet.new<u64>() }),
         output: std.sync.Mutex.new(0),
         jobs: std.sync.Channel.new<Job>(0),
         limits: limits_from_env(),
