@@ -1,10 +1,10 @@
 # context in Blood
 
-An experimental port of `context` to Blood: `git`, `stack`, `help` and
-`completions`, with the same argument parsing. `agent` and `mcp` aren't built
-yet: they say so and exit 1. The TypeScript version is the reference and the one
-that's installed; this one should print the same bytes for text, `--plain` and
-`--json`, with the same stderr and exit codes.
+An experimental port of `context` to Blood: `git`, `stack`, `agent`, `mcp`,
+`help` and `completions`, with the same argument parsing. The TypeScript version
+is the reference and the one that's installed; this one should print the same
+bytes for text, `--plain` and `--json`, with the same stderr and exit codes, and
+give the same MCP replies.
 
 It needs `blood` (0.0.19) on `PATH` and `git`. Pull requests are read with
 `gh api graphql`, only for remotes on github.com; a run that needs no pull request
@@ -24,11 +24,13 @@ mise run blood:compare -- ~/repos/*/    # both builds of stack on each directory
 mise run blood:compare -- --command git ~/repos/*/
 mise run blood:compare -- --command git-pr ~/repos/context
 mise run blood:compare -- --command cli <a repository with no GitHub remote>
+bun blood/compare-mcp.ts <typescript-binary> dist/context-blood
 ```
 
 `blood:compare` builds both versions, then runs each in every mode, including
 coloured text through `script`, and prints the first differing bytes. `cli` runs
-right and wrong argument lists, help and completions.
+right and wrong argument lists, help and completions. `compare-mcp.ts` plays the
+same MCP sessions to both servers and compares every reply as JSON.
 
 ## Layout
 
@@ -39,6 +41,12 @@ right and wrong argument lists, help and completions.
   truncation, JSON, collation, colour, environment and paths.
 - `git/`: the port of `packages/effect-context/src/git/`.
 - `stack/`: the port of `packages/effect-context/src/stack/context/`.
+- `agent/`: `agent tools` and `agent call`, the port of `src/agent/`.
+- `mcp/`: the MCP server over stdio, the port of `src/mcp/`. The protocol is
+  written out here and behaves as Effect's server does.
+
+`agent/manifest.blood` and `mcp/data.blood` hold the schemas and descriptions as
+the TypeScript version prints them, so change them when it changes.
 
 ## Where it can differ
 
@@ -74,3 +82,15 @@ right and wrong argument lists, help and completions.
   `context stack: Broken pipe` and exits 1.
 - With a timeout of a few milliseconds (`CONTEXT_COMMAND_TIMEOUT_MS`), which
   `git` command runs out of time is a race in both versions.
+
+`context mcp`:
+
+- A client that stops reading has its running `git` commands stopped, and the
+  server exits; the TypeScript version lets them finish first.
+- A tool's `structuredContent` has its keys in `--json`'s order, not the output
+  schema's.
+
+`context agent call`:
+
+- Ended by `SIGINT` or `SIGTERM`, this one dies at once and leaves a running
+  `git` to finish by itself; the TypeScript version stops it and exits 0.

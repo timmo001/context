@@ -3,9 +3,7 @@
 //
 //   bun blood/compare.ts --command cli [--count <random lists>] [--seed <n>] <dir>
 //
-// Give it a repository with no GitHub remote, so no list calls GitHub. `mcp`, `agent tools` and
-// `agent call` aren't built in the Blood version, so where the TypeScript one accepts those it
-// only checks that Blood says so and exits 1.
+// Give it a repository with no GitHub remote, so no list calls GitHub.
 import { spawnSync } from "node:child_process";
 
 export interface Outcome {
@@ -246,53 +244,33 @@ export function compareCli(options: {
   readonly seed: number;
 }): number {
   const { run, ts, blood, directory } = options;
-  const totals = { runs: 0, notBuilt: 0, mismatches: 0 };
+  const totals = { runs: 0, mismatches: 0 };
 
   function differences(argv: readonly string[], setting: Setting) {
     const expected = run(ts, argv, directory, setting.colour, setting.env);
     const actual = run(blood, argv, directory, setting.colour, setting.env);
-    // A terminal merges stderr into stdout.
-    const output = Buffer.concat([actual.stdout, actual.stderr]);
 
-    if (
-      (argv[0] === "mcp" || argv[0] === "agent") &&
-      output.includes("not in the Blood version yet")
-    ) {
-      const usage = Buffer.concat([expected.stdout, expected.stderr]).includes(
-        "Run 'context --help'",
-      );
-
-      return {
-        notBuilt: true,
-        found: usage || actual.exit !== "1" ? ["not built, but differs"] : [],
-      };
-    }
-
-    return {
-      notBuilt: false,
-      found: [
-        ...difference("stdout", expected.stdout, actual.stdout),
-        ...difference("stderr", expected.stderr, actual.stderr),
-        ...(expected.exit === actual.exit
-          ? []
-          : [`exit: ts ${expected.exit}, blood ${actual.exit}`]),
-      ],
-    };
+    return [
+      ...difference("stdout", expected.stdout, actual.stdout),
+      ...difference("stderr", expected.stderr, actual.stderr),
+      ...(expected.exit === actual.exit
+        ? []
+        : [`exit: ts ${expected.exit}, blood ${actual.exit}`]),
+    ];
   }
 
   function check(argv: readonly string[], setting: Setting) {
-    let outcome = differences(argv, setting);
+    let found = differences(argv, setting);
 
-    if (outcome.found.length > 0) outcome = differences(argv, setting);
+    if (found.length > 0) found = differences(argv, setting);
     totals.runs += 1;
 
-    if (outcome.notBuilt) totals.notBuilt += 1;
 
-    if (outcome.found.length === 0) return;
+    if (found.length === 0) return;
     totals.mismatches += 1;
     console.log(`MISMATCH ${JSON.stringify(argv)} (${setting.name})`);
 
-    for (const found of outcome.found) console.log(`    ${found}`);
+    for (const line of found) console.log(`    ${line}`);
   }
 
   for (const setting of settings) {
@@ -330,7 +308,7 @@ export function compareCli(options: {
   }
 
   console.log(
-    `${totals.runs} runs, ${totals.notBuilt} of them for commands not built, ${totals.mismatches} mismatches`,
+    `${totals.runs} runs, ${totals.mismatches} mismatches`,
   );
 
   return totals.mismatches;
