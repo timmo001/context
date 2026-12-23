@@ -134,3 +134,34 @@ test "a feature branch lists its own commits and refuses a branch diff on the de
         assert !text.contains("s3cret")
     }
 }
+
+priv fn checks_reply(nodes: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"data\":{\"repository\":{\"pullRequest\":{\"commits\":{\"nodes\":[{\"commit\":{\"statusCheckRollup\":{\"contexts\":{\"nodes\":[")
+    out.push_str(nodes)
+    out.push_str("]}}}}]}}}}}")
+    out
+}
+
+test "checks are one line each, bucketed by conclusion, status or state" {
+    let reply = checks_reply("{\"isRequired\":true,\"name\":\"build\",\"status\":\"COMPLETED\",\"conclusion\":\"SUCCESS\",\"detailsUrl\":\"https://x\",\"checkSuite\":{\"workflowRun\":null}},{\"isRequired\":false,\"name\":\"lint\",\"status\":\"QUEUED\",\"conclusion\":null,\"detailsUrl\":null},{\"isRequired\":false,\"context\":\"deploy\",\"state\":\"ERROR\",\"targetUrl\":null}")
+    let parsed = try parse_checks(reply.view_of())
+    assert parsed is .Ok(_)
+    let .Ok(text) = move parsed else { return }
+    let expected = std.bytes.of_str("build\tpass\thttps://x\nlint\tpending\ndeploy\tfail")
+    let got = std.bytes.Bytes.into_vec(move text)
+    assert got == expected
+}
+
+test "a failed request says every error message" {
+    let body = std.bytes.of_str("{\"errors\":[{\"message\":\"first\"},{\"message\":\"second\"}]}")
+    let said = try error_messages(body.view_of())
+    assert said is .Ok(_)
+    let .Ok(messages) = move said else { return }
+    assert messages == "first; second"
+}
+
+test "a reply that isn't the shape asked for is refused" {
+    let parsed = try parse_page(std.bytes.of_str("{\"data\":{\"search\":{\"nodes\":[]}}}"))
+    assert parsed is .Err(_)
+}

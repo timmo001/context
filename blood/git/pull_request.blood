@@ -1,11 +1,616 @@
-/// The pull request for the current branch. Mirrors `pullRequest.ts`.
+/// The pull request for the current branch, read with `gh api graphql`. Mirrors
+/// `pullRequest.ts` and the two queries `@timmo001/effect-gh` sends. Nothing here ever fails
+/// the command: a lookup that doesn't work becomes a warning.
 namespace context.git
+
+priv const SEARCH_QUERY: str = "query($$q:String!,$$first:Int!,$$after:String){search(query:$$q,type:ISSUE,first:$$first,after:$$after){nodes{... on PullRequest{number state title url isDraft mergeStateStatus headRefName baseRefName reviewDecision body comments(first:100){nodes{author{login} body createdAt}} labels(first:100){nodes{name}} reviews(first:100){nodes{author{login} state body submittedAt}}}} pageInfo{hasNextPage endCursor}}}"
+priv const CHECKS_QUERY: str = "query($$owner:String!,$$name:String!,$$number:Int!){repository(owner:$$owner,name:$$name){pullRequest(number:$$number){commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{... on CheckRun{isRequired(pullRequestNumber:$$number) name status conclusion detailsUrl checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{isRequired(pullRequestNumber:$$number) context state targetUrl}}}}}}}}}}"
+
+priv const SCALAR_LIMIT: u64 = 1000
+priv const TITLE_LIMIT: u64 = 2000
+priv const URL_LIMIT: u64 = 4000
+priv const BODY_LIMIT: u64 = 30000
+priv const ITEM_BODY_LIMIT: u64 = 12000
+priv const ITEMS_LIMIT: u64 = 100
+priv const COLLECTION_LIMIT: u64 = 30000
+priv const PR_CHECKS_LIMIT: u64 = 40000
+priv const DETAIL_LIMIT: u64 = 2000
+priv const SEARCH_LIMIT: u64 = 10
+priv const RESPONSE_BYTES: u64 = 67_108_864
 
 pub struct PullResult {
     pub data: Option<PullRequest>,
     pub warnings: Vec<str>,
 }
 
-pub fn collect_pull_request(runner: Runner, options: Options, repository: str, branch: str) -> PullResult {
-    PullResult { data: .None, warnings: Vec.new() }
+/// Why a lookup failed, as the warning says it.
+pub struct LookupError {
+    pub detail: str,
+}
+
+/// A response that isn't the shape the query asked for.
+@derive(Copy)
+pub struct Unexpected {}
+
+/// The members of the object at `at`, by name, the last of a repeated name winning.
+priv fn members(s: [u8], at: u64) -> std.BTreeMap<str, u64> fails { Unexpected } {
+    let found = std.BTreeMap.new<str, u64>()
+    try {
+        let i = context.lib.json_space(s, at)
+        context.lib.json_expect(s, mut i, '{')?
+        if context.lib.json_take(s, mut i, '}') { return found }
+        loop {
+            let key = context.lib.json_string(s, mut i)?
+            context.lib.json_expect(s, mut i, ':')?
+            let start = i
+            let finite = true
+            context.lib.json_skip(s, mut i, mut finite)?
+            found.insert(context.lib.decode_utf8(key.view_of()), start)
+            i = context.lib.json_space(s, i)
+            if !context.lib.json_take(s, mut i, ',') { break }
+        }
+    } catch {
+        context.lib.BadJson { .. } => fail Unexpected {},
+    }
+    found
+}
+
+/// Where each element of the array at `at` starts.
+priv fn elements(s: [u8], at: u64) -> Vec<u64> fails { Unexpected } {
+    let found: Vec<u64> = Vec.new()
+    try {
+        let i = context.lib.json_space(s, at)
+        context.lib.json_expect(s, mut i, '[')?
+        if context.lib.json_take(s, mut i, ']') { return found }
+        loop {
+            found.push(i)
+            let finite = true
+            context.lib.json_skip(s, mut i, mut finite)?
+            i = context.lib.json_space(s, i)
+            if !context.lib.json_take(s, mut i, ',') { break }
+        }
+    } catch {
+        context.lib.BadJson { .. } => fail Unexpected {},
+    }
+    found
+}
+
+priv fn required(object: std.BTreeMap<str, u64>, name: str) -> u64 fails { Unexpected } {
+    let .Some(at) = object.get_cloned(name) else { fail Unexpected {} }
+    at
+}
+
+priv fn is_null(s: [u8], at: u64) -> bool { at < s.len() && s[at] == 'n' }
+
+priv fn string_at(s: [u8], at: u64) -> Vec<u8> fails { Unexpected } {
+    let i = at
+    try { context.lib.json_string(s, mut i)? } catch {
+        context.lib.BadJson { .. } => fail Unexpected {},
+    }
+}
+
+priv fn string_of(s: [u8], object: std.BTreeMap<str, u64>, name: str) -> Vec<u8> fails { Unexpected } {
+    string_at(s, required(object, name)?)?
+}
+
+priv fn bool_of(s: [u8], object: std.BTreeMap<str, u64>, name: str) -> bool fails { Unexpected } {
+    let at = required(object, name)?
+    if s[at] == 't' { return true }
+    if s[at] == 'f' { return false }
+    fail Unexpected {}
+}
+
+priv fn object_of(s: [u8], object: std.BTreeMap<str, u64>, name: str) -> std.BTreeMap<str, u64> fails { Unexpected } {
+    members(s, required(object, name)?)?
+}
+
+/// The `nodes` of the connection `name`.
+priv fn nodes_of(s: [u8], object: std.BTreeMap<str, u64>, name: str) -> Vec<u64> fails { Unexpected } {
+    let connection = object_of(s, object, name)?
+    elements(s, required(connection, "nodes")?)?
+}
+
+priv fn login_of(s: [u8], object: std.BTreeMap<str, u64>) -> Vec<u8> fails { Unexpected } {
+    let author = object_of(s, object, "author")?
+    string_of(s, author, "login")?
+}
+
+/// One pull request as GitHub answered it.
+struct Found {
+    number: str,
+    state: str,
+    title: Vec<u8>,
+    url: Vec<u8>,
+    is_draft: bool,
+    merge_state_status: Vec<u8>,
+    head_ref_name: Vec<u8>,
+    base_ref_name: Vec<u8>,
+    review_decision: Vec<u8>,
+    body: Vec<u8>,
+    comments: Vec<PullRequestComment>,
+    reviews: Vec<PullRequestReview>,
+    labels: Vec<Vec<u8>>,
+}
+
+priv fn number_at(s: [u8], at: u64) -> str fails { Unexpected } {
+    let out: str = ""
+    let end = loop (i: u64 = at) {
+        if i >= s.len() || !(s[i] >= '0' && s[i] <= '9' || s[i] == '-') { break i }
+        continue(i + 1)
+    }
+    if end == at || (end < s.len() && (s[end] == '.' || s[end] == 'e' || s[end] == 'E')) { fail Unexpected {} }
+    for i in at..end { out.push(if s[i] == '-' { "-" } else { std.text.show(s[i] - '0') }) }
+    out
+}
+
+priv fn pull_at(s: [u8], at: u64) -> Found fails { Unexpected } {
+    let node = members(s, at)?
+    let state = string_of(s, node, "state")?
+    let state = try { std.text.from_utf8_slice(state.view_of())? } catch {
+        std.Malformed { .. } => fail Unexpected {},
+    }
+    if state != "OPEN" && state != "CLOSED" && state != "MERGED" { fail Unexpected {} }
+    let decision_at = required(node, "reviewDecision")?
+    let review_decision: Vec<u8> = if is_null(s, decision_at) { Vec.new() } else { string_at(s, decision_at)? }
+
+    let comments: Vec<PullRequestComment> = Vec.new()
+    for item in nodes_of(s, node, "comments")? {
+        let comment = members(s, item)?
+        comments.push(PullRequestComment {
+            author: login_of(s, comment)?,
+            created_at: string_of(s, comment, "createdAt")?,
+            body: string_of(s, comment, "body")?,
+        })
+    }
+    let reviews: Vec<PullRequestReview> = Vec.new()
+    for item in nodes_of(s, node, "reviews")? {
+        let review = members(s, item)?
+        reviews.push(PullRequestReview {
+            author: login_of(s, review)?,
+            state: string_of(s, review, "state")?,
+            submitted_at: string_of(s, review, "submittedAt")?,
+            body: string_of(s, review, "body")?,
+        })
+    }
+    let labels: Vec<Vec<u8>> = Vec.new()
+    for item in nodes_of(s, node, "labels")? {
+        let label = members(s, item)?
+        labels.push(string_of(s, label, "name")?)
+    }
+
+    Found {
+        number: number_at(s, required(node, "number")?)?,
+        state,
+        title: string_of(s, node, "title")?,
+        url: string_of(s, node, "url")?,
+        is_draft: bool_of(s, node, "isDraft")?,
+        merge_state_status: string_of(s, node, "mergeStateStatus")?,
+        head_ref_name: string_of(s, node, "headRefName")?,
+        base_ref_name: string_of(s, node, "baseRefName")?,
+        review_decision,
+        body: string_of(s, node, "body")?,
+        comments,
+        reviews,
+        labels,
+    }
+}
+
+/// Whether the whole of `s` is one JSON value.
+priv fn is_json(s: [u8]) -> bool {
+    try {
+        let i = context.lib.json_space(s, 0)
+        let finite = true
+        context.lib.json_skip(s, mut i, mut finite)?
+        context.lib.json_space(s, i) == s.len()
+    } catch {
+        context.lib.BadJson { .. } => false,
+    }
+}
+
+/// The messages of a response's `errors`, joined as the original joins them.
+pub fn error_messages(s: [u8]) -> str fails { Unexpected } {
+    if !is_json(s) { fail Unexpected {} }
+    let root = members(s, 0)?
+    let out: str = ""
+    for item in elements(s, required(root, "errors")?)? {
+        let error = members(s, item)?
+        let message = string_of(s, error, "message")?
+        if !out.is_empty() { out.push("; ") }
+        let text = std.bytes.Bytes.new()
+        text.push_bytes(message.view_of())
+        context.lib.replace_surrogates(mut text)
+        out.push(context.lib.decode_utf8(text.view_of()))
+    }
+    if out.is_empty() { fail Unexpected {} }
+    out
+}
+
+/// One `gh api graphql` call: its response's bytes.
+priv fn graphql(runner: Runner, host: str, document: str, fields: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { LookupError } {
+    let args: Vec<str> = ["api", "graphql", "--hostname=$host", "-f", "query=$document"]
+    for field in fields { args.push(field.clone()) }
+    let ran = context.lib.run_bounded("gh", args, runner.cwd, RESPONSE_BYTES, runner.timeout_ms)
+    match move ran {
+        .TimedOut => fail LookupError { detail: "gh didn't answer within ${runner.timeout_ms}ms" },
+        .Failed { message } => {
+            // The rest of the message repeats the whole query.
+            let reason: str = message.split(":")[0].clone()
+            fail LookupError { detail: "Couldn't run the gh CLI: $reason" }
+        },
+        .Done { code, stdout, stderr, truncated } => {
+            if truncated { fail LookupError { detail: "gh output passed $RESPONSE_BYTES bytes" } }
+            if code == 0 { return stdout }
+            let said = try error_messages(stdout.view_of())
+            let detail = match move said {
+                .Ok(messages) => messages,
+                .Err(_) => context.lib.decode_utf8(stderr.view_of()),
+            }
+            fail LookupError { detail }
+        },
+    }
+}
+
+priv fn unexpected() -> LookupError { LookupError { detail: "GitHub's response was not the expected shape" } }
+
+/// One page of the search: its nodes, and the cursor of the next.
+pub struct Page {
+    pub body: Vec<u8>,
+    pub nodes: Vec<u64>,
+    pub cursor: Option<str>,
+}
+
+pub fn parse_page(body: Vec<u8>) -> Page fails { Unexpected } {
+    let s = body.view_of()
+    if !is_json(s) { fail Unexpected {} }
+    let root = members(s, 0)?
+    if root.contains("errors") { fail Unexpected {} }
+    let data = object_of(s, root, "data")?
+    let search = object_of(s, data, "search")?
+    let nodes = elements(s, required(search, "nodes")?)?
+    let info = object_of(s, search, "pageInfo")?
+    let more = bool_of(s, info, "hasNextPage")?
+    let cursor_at = required(info, "endCursor")?
+    let cursor: Option<str> = if is_null(s, cursor_at) {
+        .None
+    } else {
+        .Some(context.lib.decode_utf8(string_at(s, cursor_at)?.view_of()))
+    }
+    Page { nodes, cursor: if more { cursor } else { .None }, body: body.clone() }
+}
+
+struct Repository {
+    host: str,
+    owner: str,
+    name: str,
+}
+
+/// `[HOST/]OWNER/REPO` in its parts.
+priv fn split_repository(repository: str) -> Repository {
+    let parts = repository.split("/")
+    let n = parts.len()
+    let owner: str = if n >= 2 { parts[n - 2].clone() } else { repository.clone() }
+    let name: str = if n >= 2 { parts[n - 1].clone() } else { "" }
+    let host: str = if n == 3 { parts[0].clone() } else { "github.com" }
+    Repository { host, owner, name }
+}
+
+/// The branch's pull requests, newest first. Every page is read before any node is decoded.
+priv fn search(runner: Runner, repository: str, branch: str) -> Vec<Found> needs { std.sys.Process } fails { LookupError } {
+    let repo = split_repository(repository)
+    let pages: Vec<Page> = Vec.new()
+    let count: u64 = 0
+    let cursor: Option<str> = .None
+    loop {
+        let fields: Vec<str> = ["-f", "q=repo:${repo.owner}/${repo.name} is:pr head:$branch sort:created-desc", "-F", "first=$SEARCH_LIMIT"]
+        if cursor is .Some(after) {
+            fields.push("-f")
+            fields.push("after=$after")
+        }
+        let response = graphql(runner, repo.host, SEARCH_QUERY, fields)?
+        try {
+            let page = parse_page(response)?
+            count += page.nodes.len()
+            cursor = page.cursor.clone()
+            pages.push(move page)
+        } catch {
+            Unexpected { .. } => fail unexpected(),
+        }
+        if cursor is .None || count >= SEARCH_LIMIT { break }
+    }
+    let found: Vec<Found> = Vec.new()
+    try {
+        for page in pages {
+            for at in page.nodes {
+                if found.len() < SEARCH_LIMIT { found.push(pull_at(page.body.view_of(), at)?) }
+            }
+        }
+    } catch {
+        Unexpected { .. } => fail unexpected(),
+    }
+    found
+}
+
+priv fn optional_string(s: [u8], object: std.BTreeMap<str, u64>, name: str, nullable: bool) -> Option<Vec<u8>> fails { Unexpected } {
+    let .Some(at) = object.get_cloned(name) else { return .None }
+    if nullable && is_null(s, at) { return .None }
+    .Some(string_at(s, at)?)
+}
+
+priv fn bucket_of(state: [u8]) -> str {
+    let name = context.lib.decode_utf8(state)
+    if name == "SUCCESS" || name == "NEUTRAL" { return "pass" }
+    if name == "SKIPPED" { return "skipping" }
+    if name == "CANCELLED" { return "cancel" }
+    if name == "FAILURE" || name == "TIMED_OUT" || name == "ACTION_REQUIRED" || name == "STARTUP_FAILURE" || name == "STALE" || name == "ERROR" { return "fail" }
+    "pending"
+}
+
+/// `text.trimEnd()`.
+pub fn trim_end(text: [u8]) -> [u8] from { text } {
+    let end = loop (i: u64 = 0, last: u64 = 0) {
+        if i >= text.len() { break last }
+        let space = context.lib.space_len(text, i)
+        if space == 0 { continue(i + 1, i + 1) }
+        continue(i + space, last)
+    }
+    text[0..end]
+}
+
+/// One `name\tbucket\tlink` line for each check of the latest commit.
+pub fn parse_checks(s: [u8]) -> std.bytes.Bytes fails { Unexpected } {
+    if !is_json(s) { fail Unexpected {} }
+    let root = members(s, 0)?
+    if root.contains("errors") { fail Unexpected {} }
+    let data = object_of(s, root, "data")?
+    let repository = object_of(s, data, "repository")?
+    let pull = object_of(s, repository, "pullRequest")?
+    let out = std.bytes.Bytes.new()
+    let lines: u64 = 0
+    let commits = nodes_of(s, pull, "commits")?
+    for i in 0..commits.len() {
+        let node = members(s, commits[i])?
+        let commit = object_of(s, node, "commit")?
+        let rollup_at = required(commit, "statusCheckRollup")?
+        if is_null(s, rollup_at) { continue }
+        let rollup = members(s, rollup_at)?
+        for item in nodes_of(s, rollup, "contexts")? {
+            let check = members(s, item)?
+            let _ = bool_of(s, check, "isRequired")?
+            let name = optional_string(s, check, "name", false)?
+            let status = optional_string(s, check, "status", false)?
+            let conclusion = optional_string(s, check, "conclusion", true)?
+            let details = optional_string(s, check, "detailsUrl", true)?
+            if check.get_cloned("checkSuite") is .Some(suite_at) {
+                let suite = members(s, suite_at)?
+                let run_at = required(suite, "workflowRun")?
+                if !is_null(s, run_at) {
+                    let run = members(s, run_at)?
+                    let workflow = object_of(s, run, "workflow")?
+                    let _ = string_of(s, workflow, "name")?
+                }
+            }
+            let context_name = optional_string(s, check, "context", false)?
+            let state = optional_string(s, check, "state", false)?
+            let target = optional_string(s, check, "targetUrl", true)?
+            // Only the first commit's checks are shown; the rest still have to decode.
+            if i > 0 { continue }
+            let none: Vec<u8> = Vec.new()
+            let outcome: Vec<u8> = if context_name is .None {
+                if (status.clone() ?? none.clone()) == std.bytes.of_str("COMPLETED") {
+                    conclusion ?? none.clone()
+                } else {
+                    status ?? none.clone()
+                }
+            } else {
+                state ?? none.clone()
+            }
+            let line = std.bytes.Bytes.new()
+            line.push_bytes((context_name ?? name ?? none.clone()).view_of())
+            line.push_str("\t")
+            line.push_str(bucket_of(outcome.view_of()))
+            line.push_str("\t")
+            line.push_bytes((target ?? details ?? none).view_of())
+            if lines > 0 { out.push_byte('\n') }
+            lines += 1
+            out.push_bytes(trim_end(line.view_of()))
+        }
+    }
+    out
+}
+
+priv fn checks_of(runner: Runner, repository: str, number: str) -> std.bytes.Bytes needs { std.sys.Process } fails { LookupError } {
+    let repo = split_repository(repository)
+    let fields: Vec<str> = ["-f", "owner=${repo.owner}", "-f", "name=${repo.name}", "-F", "number=$number"]
+    let response = graphql(runner, repo.host, CHECKS_QUERY, fields)?
+    try { parse_checks(response.view_of())? } catch {
+        Unexpected { .. } => fail unexpected(),
+    }
+}
+
+/// The warning for a failed `label` read.
+priv fn failure_warning(prefix: str, detail: str, label: str) -> str {
+    let trimmed = context.lib.trim(detail)
+    let text: [u8] = if trimmed.is_empty() { label } else { trimmed }
+    let length = utf16_len(text)
+    if length <= DETAIL_LIMIT {
+        return "$prefix${context.lib.decode_utf8(text)}"
+    }
+    let cut = utf16_prefix(text, DETAIL_LIMIT)
+    context.lib.replace_surrogates(mut cut)
+    "$prefix${context.lib.decode_utf8(cut.view_of())} [TRUNCATED ${length - DETAIL_LIMIT} CHARS]"
+}
+
+/// A string field cut to `max`, and to what's left of a shared budget.
+priv fn bounded(value: [u8], path: str, max: u64, mut budget: u64, mut truncations: Vec<Truncation>) -> Vec<u8> {
+    let length = utf16_len(value)
+    let retained = std.num.min(std.num.min(max, budget), length)
+    budget -= retained
+    if retained < length {
+        truncations.push(Truncation { path: path.clone(), unit: "characters", original: length, retained })
+    }
+    let out: Vec<u8> = Vec.new()
+    let cut = utf16_prefix(value, retained)
+    for byte in cut.view_of() { out.push(byte) }
+    out
+}
+
+priv fn scalar(value: [u8], path: str, max: u64, mut truncations: Vec<Truncation>) -> Vec<u8> {
+    let budget = max
+    bounded(value, path, max, mut budget, mut truncations)
+}
+
+/// How many of `count` items are kept, noting any left out.
+priv fn kept(count: u64, path: str, mut truncations: Vec<Truncation>) -> u64 {
+    if count > ITEMS_LIMIT {
+        truncations.push(Truncation { path: path.clone(), unit: "items", original: count, retained: ITEMS_LIMIT })
+        return ITEMS_LIMIT
+    }
+    count
+}
+
+priv fn author_of(login: [u8], path: str, mut budget: u64, mut truncations: Vec<Truncation>) -> Vec<u8> {
+    let out = bounded(login, path, SCALAR_LIMIT, mut budget, mut truncations)
+    if out.is_empty() { std.bytes.of_str("(unknown)") } else { out }
+}
+
+priv fn labels_of(found: Vec<Vec<u8>>, mut truncations: Vec<Truncation>) -> Vec<Vec<u8>> {
+    let count = kept(found.len(), "labels", mut truncations)
+    let budget = COLLECTION_LIMIT
+    let labels: Vec<Vec<u8>> = Vec.new()
+    for i in 0..count {
+        let name = bounded(found[i].view_of(), "labels[$i]", SCALAR_LIMIT, mut budget, mut truncations)
+        if !name.is_empty() { labels.push(name) }
+    }
+    labels
+}
+
+priv fn comments_of(found: Vec<PullRequestComment>, mut truncations: Vec<Truncation>) -> Vec<PullRequestComment> {
+    let count = kept(found.len(), "comments", mut truncations)
+    let budget = COLLECTION_LIMIT
+    let comments: Vec<PullRequestComment> = Vec.new()
+    for i in 0..count {
+        let author = author_of(found[i].author.view_of(), "comments[$i].author", mut budget, mut truncations)
+        let created_at = bounded(found[i].created_at.view_of(), "comments[$i].createdAt", SCALAR_LIMIT, mut budget, mut truncations)
+        let body = bounded(found[i].body.view_of(), "comments[$i].body", ITEM_BODY_LIMIT, mut budget, mut truncations)
+        comments.push(PullRequestComment { author, created_at, body })
+    }
+    comments
+}
+
+priv fn reviews_of(found: Vec<PullRequestReview>, mut truncations: Vec<Truncation>) -> Vec<PullRequestReview> {
+    let count = kept(found.len(), "reviews", mut truncations)
+    let budget = COLLECTION_LIMIT
+    let reviews: Vec<PullRequestReview> = Vec.new()
+    for i in 0..count {
+        let author = author_of(found[i].author.view_of(), "reviews[$i].author", mut budget, mut truncations)
+        let state = bounded(found[i].state.view_of(), "reviews[$i].state", SCALAR_LIMIT, mut budget, mut truncations)
+        let submitted_at = bounded(found[i].submitted_at.view_of(), "reviews[$i].submittedAt", SCALAR_LIMIT, mut budget, mut truncations)
+        let body = bounded(found[i].body.view_of(), "reviews[$i].body", ITEM_BODY_LIMIT, mut budget, mut truncations)
+        reviews.push(PullRequestReview { author, state, submitted_at, body })
+    }
+    reviews
+}
+
+/// The repository a pull request's own URL names.
+priv fn repository_from_url(url: [u8]) -> Option<str> {
+    try {
+        let parsed = std.url.parse_bytes(url)?
+        let parts: Vec<str> = Vec.new()
+        for part in parsed.path.split("/") {
+            if parts.len() < 2 && !part.is_empty() { parts.push(part.clone()) }
+        }
+        if parts.len() < 2 { return .None }
+        let owner = parts[0].clone()
+        let name = parts[1].clone()
+        let host = parsed.host.clone()
+        .Some(if host == "github.com" { "$owner/$name" } else { "$host/$owner/$name" })
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn warned(warning: str) -> PullResult {
+    let warnings: Vec<str> = Vec.new()
+    warnings.push(warning.clone())
+    PullResult { data: .None, warnings }
+}
+
+/// The pull request for `branch`: an open one wins over a closed or merged one, and the newest
+/// wins after that, as `gh pr view` picks.
+pub fn collect_pull_request(runner: Runner, options: Options, repository: str, branch: str) -> PullResult needs { std.sys.Process } {
+    let results = try search(runner, repository, branch)
+    let results = match move results {
+        .Ok(found) => found,
+        .Err(error) => return warned(failure_warning("Unable to read PR details: ", error.detail, "pull request lookup")),
+    }
+
+    let wanted = std.bytes.of_str(branch)
+    let chosen = loop (i: u64 = 0, first: Option<u64> = .None) {
+        if i >= results.len() { break first }
+        if results[i].head_ref_name != wanted { continue(i + 1, first) }
+        if results[i].state == "OPEN" { break .Some(i) }
+        continue(i + 1, if first is .None { .Some(i) } else { first })
+    }
+    let .Some(at) = chosen else { return PullResult { data: .None, warnings: Vec.new() } }
+    let found = results[at]
+
+    if found.number.starts_with("-") || found.number == "0" || found.number.len() > 15 {
+        return warned("Unable to read PR details: required fields are missing.")
+    }
+
+    let truncations: Vec<Truncation> = Vec.new()
+    let state_bytes = std.bytes.of_str(found.state)
+    let state = scalar(state_bytes.view_of(), "summary.state", SCALAR_LIMIT, mut truncations)
+    let title = scalar(found.title.view_of(), "summary.title", TITLE_LIMIT, mut truncations)
+    let review_decision = scalar(found.review_decision.view_of(), "summary.reviewDecision", SCALAR_LIMIT, mut truncations)
+    let url = scalar(found.url.view_of(), "summary.url", URL_LIMIT, mut truncations)
+    let merge_state_status = scalar(found.merge_state_status.view_of(), "summary.mergeStateStatus", SCALAR_LIMIT, mut truncations)
+    let head_ref_name = scalar(found.head_ref_name.view_of(), "summary.headRefName", SCALAR_LIMIT, mut truncations)
+    let base_ref_name = scalar(found.base_ref_name.view_of(), "summary.baseRefName", SCALAR_LIMIT, mut truncations)
+    let summary = PullRequestSummary {
+        number: found.number.clone(),
+        state,
+        title,
+        comment_count: found.comments.len(),
+        review_decision,
+        url,
+        is_draft: found.is_draft,
+        merge_state_status,
+        head_ref_name,
+        base_ref_name,
+    }
+
+    let warnings: Vec<str> = Vec.new()
+    let checks: Option<Vec<u8>> = .None
+    if options.checks {
+        let target = repository_from_url(found.url.view_of()) ?? repository.clone()
+        let read = try checks_of(runner, target, found.number)
+        match move read {
+            .Ok(text) => {
+                let length = utf16_len(text.view_of())
+                if length > PR_CHECKS_LIMIT {
+                    truncations.push(Truncation { path: "checks", unit: "characters", original: length, retained: PR_CHECKS_LIMIT })
+                }
+                let cut = utf16_prefix(text.view_of(), PR_CHECKS_LIMIT)
+                checks = .Some(std.bytes.Bytes.into_vec(move cut))
+            },
+            .Err(error) => warnings.push(failure_warning("Unable to read PR checks: ", error.detail, "pull request checks")),
+        }
+    }
+
+    let description: Option<Vec<u8>> = if options.description {
+        .Some(scalar(found.body.view_of(), "description", BODY_LIMIT, mut truncations))
+    } else {
+        .None
+    }
+    let labels: Option<Vec<Vec<u8>>> = if options.labels { .Some(labels_of(found.labels, mut truncations)) } else { .None }
+    let comments: Option<Vec<PullRequestComment>> = if options.comments { .Some(comments_of(found.comments, mut truncations)) } else { .None }
+    let reviews: Option<Vec<PullRequestReview>> = if options.reviews { .Some(reviews_of(found.reviews, mut truncations)) } else { .None }
+
+    for truncation in truncations {
+        warnings.push("Truncated PR ${truncation.path} from ${truncation.original} to ${truncation.retained} ${truncation.unit}.")
+    }
+
+    let data = PullRequest { summary, description, labels, comments, reviews, checks, truncations }
+    PullResult { data: .Some(data), warnings }
 }

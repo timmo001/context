@@ -1,13 +1,14 @@
-# context stack in Blood
+# context in Blood
 
-An experimental port of `context stack` to Blood. The
+An experimental port of `context git` and `context stack` to Blood. The
 TypeScript version is the reference and the one that's installed; this one should
 print the same bytes for text, `--plain` and `--json`, with the same stderr and
 exit codes. No other command is ported.
 
-It needs `blood` (0.0.19) on `PATH` and `git`.
+It needs `blood` (0.0.19) on `PATH` and `git`. Pull requests are read with
+`gh api graphql`; a run that needs no pull request never starts `gh`.
 
-The file list comes from the `git` command. Blood's `git` package was tried and
+The file list of `stack` comes from the `git` command. Blood's `git` package was tried and
 not kept: it never reads `core.excludesFile`, and it differed on split and
 sparse indexes and on a target inside `.git`.
 
@@ -17,7 +18,9 @@ sparse indexes and on a target inside `.git`.
 mise run blood:build                    # dist/context-blood
 mise run blood:check                    # type-check and lint; Blood has no formatter
 mise run blood:test
-mise run blood:compare -- ~/repos/*/    # both builds on each directory
+mise run blood:compare -- ~/repos/*/    # both builds of stack on each directory
+mise run blood:compare -- --command git ~/repos/*/
+mise run blood:compare -- --command git-pr ~/repos/context
 ```
 
 `blood:compare` builds both versions, then runs each in every mode, including
@@ -29,9 +32,24 @@ coloured text through `script`, and prints the first differing bytes.
 - `cli/`: argument parsing.
 - `lib/`: what other commands will share: process running, text escaping and
   truncation, JSON, collation, colour, environment and paths.
+- `git/`: the port of `packages/effect-context/src/git/`.
 - `stack/`: the port of `packages/effect-context/src/stack/context/`.
 
 ## Where it can differ
+
+`context git`:
+
+- A remote URL with a password that doesn't parse, or isn't HTTP or SSH, is
+  printed without it. The TypeScript version prints some of these unchanged.
+- A failed GitHub lookup says why in `gh`'s words, and a reply of an unexpected
+  shape doesn't name the field.
+- The four `CONTEXT_GITHUB_*` variables are not read. They have no effect on
+  `context git` in the TypeScript version either: it reads pull requests without
+  retries or a rate-limit check.
+- `--since` takes ISO and RFC 2822 dates. Some other strings that JavaScript's
+  `Date.parse` guesses at, such as month names, are refused.
+
+`context stack`:
 
 - Sorting follows `localeCompare` for ASCII, accented Latin, common ligatures and
   punctuation, and fullwidth and mathematical letters. Other accented letters
