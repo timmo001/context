@@ -183,7 +183,8 @@ const CliLayers = Layer.mergeAll(
   GitHub.layer(
     gitHubSettings,
     Auth.layerFromGhCli(
-      { timeout: DEFAULT_COMMAND_TIMEOUT_MS },
+      // Without a host, gh hands out the token for `GH_HOST`.
+      { hostname: "github.com", timeout: DEFAULT_COMMAND_TIMEOUT_MS },
       { timeout: DEFAULT_COMMAND_TIMEOUT_MS },
     ),
   ),
