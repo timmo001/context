@@ -5,10 +5,12 @@
 //   bun blood/compare.ts [--command stack|git|git-pr] [--ts <path>] [--blood <path>] <dir>...
 //
 // `git` passes `--no-pr` in every mode, so it can run over many repositories without calling
-// GitHub; `git-pr` is for a handful of branches with real pull requests.
+// GitHub; `git-pr` is for a handful of branches with real pull requests. `cli` compares help,
+// completions and argument parsing; see compare-cli.ts.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { compareCli, type Runner } from "./compare-cli.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -22,6 +24,8 @@ const { values, positionals } = parseArgs({
       type: "string",
       default: resolve(import.meta.dirname, "../dist/context-blood"),
     },
+    count: { type: "string", default: "1500" },
+    seed: { type: "string", default: "1" },
   },
 });
 
@@ -82,13 +86,6 @@ const commands = [
 
 const chosen = commands.find((command) => command.option === values.command);
 
-if (chosen === undefined || positionals.length === 0) {
-  console.error(
-    "usage: bun blood/compare.ts [--command stack|git|git-pr] <dir>...",
-  );
-  process.exit(2);
-}
-
 const builds = { ts: resolve(values.ts), blood: resolve(values.blood) };
 
 function quote(part: string): string {
@@ -96,12 +93,7 @@ function quote(part: string): string {
 }
 
 // Text is only coloured on a terminal, which `script` provides.
-function run(
-  binary: string,
-  argv: readonly string[],
-  cwd: string,
-  colour: boolean,
-) {
+const run: Runner = (binary, argv, cwd, colour, env) => {
   const [command, rest] = colour
     ? [
         "script",
@@ -109,9 +101,15 @@ function run(
       ]
     : [binary, [...argv]];
 
+  const environment: NodeJS.ProcessEnv = { ...process.env };
+
+  // A terminal run starts from colour allowed, whatever this shell has set.
+  if (colour) environment.NO_COLOR = "";
+
   const result = spawnSync(command, rest, {
     cwd,
-    env: colour ? { ...process.env, NO_COLOR: "" } : process.env,
+    env: Object.assign(environment, env),
+    input: "",
     maxBuffer: 256 * 1024 * 1024,
   });
 
@@ -120,6 +118,25 @@ function run(
     stderr: result.stderr,
     exit: String(result.status ?? result.signal),
   };
+};
+
+if (values.command === "cli" && positionals.length === 1) {
+  const mismatched = compareCli({
+    run,
+    ...builds,
+    directory: resolve(positionals[0]),
+    count: Number(values.count),
+    seed: Number(values.seed),
+  });
+
+  process.exit(mismatched === 0 ? 0 : 1);
+}
+
+if (chosen === undefined || positionals.length === 0) {
+  console.error(
+    "usage: bun blood/compare.ts [--command stack|git|git-pr] <dir>...\n       bun blood/compare.ts --command cli <dir>",
+  );
+  process.exit(2);
 }
 
 function firstDifference(expected: Buffer, actual: Buffer): string | undefined {
@@ -143,8 +160,8 @@ function compare(directory: string, mode: Mode): readonly string[] {
       : [chosen.name, ...mode.flags];
 
   const cwd = chosen.name === "stack" ? process.cwd() : directory;
-  const expected = run(builds.ts, argv, cwd, mode.colour ?? false);
-  const actual = run(builds.blood, argv, cwd, mode.colour ?? false);
+  const expected = run(builds.ts, argv, cwd, mode.colour ?? false, {});
+  const actual = run(builds.blood, argv, cwd, mode.colour ?? false, {});
   const differences: string[] = [];
   const stdout = firstDifference(expected.stdout, actual.stdout);
   const stderr = firstDifference(expected.stderr, actual.stderr);
