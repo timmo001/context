@@ -159,26 +159,50 @@ priv fn literal(s: [u8], mut at: u64, word: str) fails { BadJson } {
     at += want.len()
 }
 
-/// Checks and passes over the value at `at`, at any depth. Clears `finite` when it holds a
-/// number too large for a double.
+/// One container still open while passing over a value.
+priv struct Frame {
+    close: u8,
+    /// The key whose value is being read, in an object.
+    key: Vec<u8>,
+    /// The keys whose latest value isn't finite. A later duplicate replaces an earlier one.
+    unbounded_keys: std.BTreeSet<Vec<u8>>,
+    unbounded_item: bool,
+}
+
+priv fn read_key(s: [u8], mut at: u64) -> Vec<u8> fails { BadJson } {
+    let key = json_string(s, mut at)?
+    json_expect(s, mut at, ':')?
+    key
+}
+
+/// Records whether the latest value under `key` is finite.
+pub fn note_finite(mut unbounded: std.BTreeSet<Vec<u8>>, key: Vec<u8>, finite: bool) {
+    if !finite {
+        let _ = unbounded.insert(key.clone())
+    } else if !unbounded.is_empty() {
+        let _ = unbounded.remove(key)
+    }
+}
+
+/// Checks and passes over the value at `at`, at any depth. Clears `finite` when the value
+/// `JSON.parse` would build holds a number too large for a double.
 pub fn json_skip(s: [u8], mut at: u64, mut finite: bool) fails { BadJson } {
-    let open: Vec<u8> = Vec.new()
+    let open: Vec<Frame> = Vec.new()
     loop {
         at = json_space(s, at)
         if at >= s.len() { fail BadJson {} }
         let b = s[at]
+        let whole = true
         if b == '{' {
             at = json_space(s, at + 1)
             if !json_take(s, mut at, '}') {
-                open.push('}')
-                let _ = json_string(s, mut at)?
-                json_expect(s, mut at, ':')?
+                open.push(Frame { close: '}', key: read_key(s, mut at)?, unbounded_keys: std.BTreeSet.new<Vec<u8>>(), unbounded_item: false })
                 continue
             }
         } else if b == '[' {
             at = json_space(s, at + 1)
             if !json_take(s, mut at, ']') {
-                open.push(']')
+                open.push(Frame { close: ']', key: Vec.new(), unbounded_keys: std.BTreeSet.new<Vec<u8>>(), unbounded_item: false })
                 continue
             }
         } else if b == '"' {
@@ -190,23 +214,31 @@ pub fn json_skip(s: [u8], mut at: u64, mut finite: bool) fails { BadJson } {
         } else if b == 'n' {
             literal(s, mut at, "null")?
         } else {
-            json_number(s, mut at, mut finite)?
+            json_number(s, mut at, mut whole)?
         }
         // Close what this value completes, up to the next value or the end.
         let more = loop {
             if open.is_empty() { break false }
-            let close = open[open.len() - 1]
+            let top = open.len() - 1
+            let close = open[top].close
+            if close == '}' {
+                let key = open[top].key.clone()
+                note_finite(mut open[top].unbounded_keys, key, whole)
+            } else if !whole {
+                open[top].unbounded_item = true
+            }
             if json_take(s, mut at, ',') {
-                if close == '}' {
-                    let _ = json_string(s, mut at)?
-                    json_expect(s, mut at, ':')?
-                }
+                if close == '}' { open[top].key = read_key(s, mut at)? }
                 break true
             }
             json_expect(s, mut at, close)?
-            let _ = open.pop() ?? 0
+            whole = open[top].unbounded_keys.is_empty() && !open[top].unbounded_item
+            open.truncate(top)
         }
-        if !more { return }
+        if !more {
+            if !whole { finite = false }
+            return
+        }
     }
 }
 

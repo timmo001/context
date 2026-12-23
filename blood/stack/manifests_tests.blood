@@ -3,6 +3,17 @@ namespace context.stack
 
 priv fn listed(names: Vec<str>) -> str { std.text.join(names, ",") }
 
+// Found by fuzzing against `JSON.parse`, where only the last duplicate key counts.
+test "package.json: a replaced over-large number doesn't fail the file" {
+    let found = try parse_package_json("{\"dependencies\":{\"a\":1e999,\"a\":\"1\"},\"packageManager\":{\"b\":{\"c\":1e999,\"c\":0}}}")
+    match found {
+        .Ok(package) => assert listed(package.dependency_names.clone()) == "a",
+        .Err(_) => assert false,
+    }
+    let kept = try parse_package_json("{\"dependencies\":{\"a\":1,\"a\":[1e999]}}")
+    assert kept is .Err(_)
+}
+
 test "go.mod: only require directives count" {
     let text = "\nmodule example.test/project\n\n// github.com/gin-gonic/gin is documentation, not a dependency.\nrequire github.com/spf13/cobra v1.9.1\nrequire (\n  github.com/charmbracelet/bubbletea v1.3.4\n  \"github.com/labstack/echo\" v4.13.3 // indirect\n)\nreplace github.com/gofiber/fiber => ../fiber\nexclude github.com/gin-gonic/gin v1.10.0\n"
     assert listed(go_mod_dependencies(text)) == "github.com/charmbracelet/bubbletea,github.com/labstack/echo,github.com/spf13/cobra"

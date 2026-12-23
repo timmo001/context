@@ -17,17 +17,21 @@ priv struct Field {
 /// The keys of the object at `at`.
 priv fn object_keys(s: [u8], mut at: u64, mut finite: bool) -> Vec<str> fails { context.lib.BadJson } {
     let names: Vec<str> = Vec.new()
+    let unbounded = std.BTreeSet.new<Vec<u8>>()
     context.lib.json_expect(s, mut at, '{')?
     if context.lib.json_take(s, mut at, '}') { return names }
     loop {
         let key = context.lib.json_string(s, mut at)?
         context.lib.json_expect(s, mut at, ':')?
-        context.lib.json_skip(s, mut at, mut finite)?
+        let whole = true
+        context.lib.json_skip(s, mut at, mut whole)?
+        context.lib.note_finite(mut unbounded, key, whole)
         names.push(std.text.from_utf8_lossy(key))
         if context.lib.json_take(s, mut at, ',') { continue }
         context.lib.json_expect(s, mut at, '}')?
         break
     }
+    if !unbounded.is_empty() { finite = false }
     names
 }
 
