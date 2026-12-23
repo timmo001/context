@@ -3,7 +3,7 @@ title: MCP Tool Reference
 description: Generated reference for the context MCP tools.
 ---
 
-<!-- Generated from src/mcp/toolMetadata.ts by `mise run docs:gen:mcp`. Do not edit by hand. -->
+<!-- Generated from blood/mcp/data.blood by `mise run docs:gen:mcp`. Do not edit by hand. -->
 
 ## `git_context`
 

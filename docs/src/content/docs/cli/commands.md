@@ -3,7 +3,7 @@ title: Command Reference
 description: Every context command, flag and example, generated from the CLI registry.
 ---
 
-<!-- Generated from src/cli/spec.ts by `mise run docs:gen:cli`. Do not edit by hand. -->
+<!-- Generated from blood/cli/spec.blood by `mise run docs:gen:cli`. Do not edit by hand. -->
 
 This page lists every `context` command, generated from the same registry that powers `context help`.
 

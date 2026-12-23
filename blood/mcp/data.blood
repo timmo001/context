@@ -2,19 +2,50 @@
 /// TypeScript schemas, written out.
 namespace context.mcp
 
+@derive(std.Json)
 priv struct ToolData {
     name: str,
     description: str,
+    /// The command line's equivalent, for the docs.
+    cli: str,
+    /// The `input` properties as the docs describe them, in the same order.
+    parameters: Vec<Parameter>,
     input: str,
     output: str,
     annotations: str,
 }
+
+@derive(std.Json)
+priv struct Parameter {
+    name: str,
+    kind: str = "boolean",
+    description: str,
+    cli: str,
+    /// What leaving it out means, empty when there's nothing to say.
+    fallback: str = "",
+}
+
+/// The tools as JSON, for the docs generator.
+pub fn docs_json() -> str { std.json.encode(tools()) }
 
 priv fn tools() -> Vec<ToolData> {
     [
         ToolData {
             name: "git_context",
             description: "Concise branch context for the current repository, with optional PR detail, remote URLs, working-tree diffs, and merge-base branch diff.",
+            cli: "context git",
+            parameters: [
+                Parameter { name: "diff", description: "Append the full unstaged and staged diffs beneath each working-tree section.", cli: "--diff", fallback: "false" },
+                Parameter { name: "branchDiff", description: "Append the full merge-base diff of the current branch against the default branch.", cli: "--branch-diff", fallback: "false" },
+                Parameter { name: "comments", description: "Include pull request conversation comments.", cli: "--comments", fallback: "false" },
+                Parameter { name: "reviews", description: "Include individual pull request reviews.", cli: "--reviews", fallback: "false" },
+                Parameter { name: "labels", description: "Include pull request labels.", cli: "--labels", fallback: "false" },
+                Parameter { name: "checks", description: "Include CI check runs.", cli: "--checks", fallback: "false" },
+                Parameter { name: "description", description: "Include the pull request description.", cli: "omit --no-description", fallback: "true" },
+                Parameter { name: "pullRequest", description: "Include the pull request block at all.", cli: "omit --no-pr", fallback: "true" },
+                Parameter { name: "remotes", description: "Include remote fetch/push URLs in branch metadata.", cli: "--remotes", fallback: "false" },
+                Parameter { name: "since", kind: "string", description: "Only include recent commits after this date.", cli: "--since <date>" },
+            ],
             input: r#"{"type":"object","properties":{"diff":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"branchDiff":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"comments":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"reviews":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"labels":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"checks":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"description":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"pullRequest":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"remotes":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"since":{"anyOf":[{"type":"string"},{"type":"null"}]}},"additionalProperties":true}"#,
             output: r#"{"type":"object","properties":{"inRepo":{"type":"boolean"},"branchMetadata":{"anyOf":[{"type":"object","properties":{"repositoryRoot":{"type":"string"},"repositoryName":{"type":"string"},"currentBranch":{"type":"string"},"headSha":{"type":"string"},"defaultRemote":{"anyOf":[{"type":"string"},{"type":"null"}]},"defaultBranch":{"anyOf":[{"type":"string"},{"type":"null"}]},"baseRef":{"anyOf":[{"type":"string"},{"type":"null"}]},"upstreamRef":{"type":"string"},"ahead":{"anyOf":[{"type":"number"},{"type":"null"}]},"behind":{"anyOf":[{"type":"number"},{"type":"null"}]},"onDefaultBranch":{"anyOf":[{"type":"boolean"},{"type":"null"}]},"remotes":{"type":"array","items":{"type":"string"}},"remoteDetails":{"anyOf":[{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"fetchUrl":{"type":"string"},"pushUrl":{"type":"string"}},"required":["name","fetchUrl","pushUrl"],"additionalProperties":true}},{"type":"null"}]}},"required":["repositoryRoot","repositoryName","currentBranch","headSha","defaultRemote","defaultBranch","baseRef","upstreamRef","ahead","behind","onDefaultBranch","remotes"],"additionalProperties":true},{"type":"null"}]},"status":{"anyOf":[{"type":"object","properties":{"short":{"type":"string"},"unstaged":{"type":"string"},"staged":{"type":"string"},"untracked":{"type":"string"}},"required":["short","unstaged","staged","untracked"],"additionalProperties":true},{"type":"null"}]},"workScope":{"anyOf":[{"type":"object","properties":{"state":{"type":"string","enum":["collected"]},"baseRef":{"type":"string"},"branchCommits":{"type":"string"},"branchFiles":{"type":"string"},"branchDiffStat":{"type":"string"}},"required":["state","baseRef","branchCommits","branchFiles","branchDiffStat"],"additionalProperties":true},{"type":"object","properties":{"state":{"type":"string","enum":["not-applicable","unresolved"]},"reason":{"type":"string"}},"required":["state","reason"],"additionalProperties":true},{"type":"null"}]},"commits":{"anyOf":[{"type":"string"},{"type":"null"}]},"pullRequest":{"anyOf":[{"type":"object","properties":{"summary":{"type":"object","properties":{"number":{"type":"number"},"state":{"type":"string"},"title":{"type":"string"},"commentCount":{"type":"number"},"reviewDecision":{"type":"string"},"url":{"type":"string"},"isDraft":{"type":"boolean"},"mergeStateStatus":{"type":"string"},"headRefName":{"type":"string"},"baseRefName":{"type":"string"}},"required":["number","state","title","commentCount","reviewDecision","url","isDraft","mergeStateStatus","headRefName","baseRefName"],"additionalProperties":true},"description":{"anyOf":[{"type":"string"},{"type":"null"}]},"labels":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}]},"comments":{"anyOf":[{"type":"array","items":{"type":"object","properties":{"author":{"type":"string"},"createdAt":{"type":"string"},"body":{"type":"string"}},"required":["author","createdAt","body"],"additionalProperties":true}},{"type":"null"}]},"reviews":{"anyOf":[{"type":"array","items":{"type":"object","properties":{"author":{"type":"string"},"state":{"type":"string"},"submittedAt":{"type":"string"},"body":{"type":"string"}},"required":["author","state","submittedAt","body"],"additionalProperties":true}},{"type":"null"}]},"checks":{"anyOf":[{"type":"string"},{"type":"null"}]},"truncations":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"unit":{"type":"string","enum":["characters","items"]},"original":{"type":"number"},"retained":{"type":"number"}},"required":["path","unit","original","retained"],"additionalProperties":true}}},"required":["summary","truncations"],"additionalProperties":true},{"type":"null"}]},"warnings":{"type":"array","items":{"type":"string"}},"truncations":{"type":"array","items":{"type":"object","properties":{"path":{"type":"string"},"unit":{"type":"string","enum":["characters","items"]},"original":{"type":"number"},"retained":{"type":"number"}},"required":["path","unit","original","retained"],"additionalProperties":true}}},"required":["inRepo","pullRequest","warnings","truncations"],"additionalProperties":true}"#,
             annotations: r#"{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}"#,
@@ -22,6 +53,8 @@ priv fn tools() -> Vec<ToolData> {
         ToolData {
             name: "stack_context",
             description: "Deterministic tech-stack summary for a directory: languages, ecosystems, tooling, and frameworks.",
+            cli: "context stack",
+            parameters: [Parameter { name: "dir", kind: "string", description: "Directory to scan. Omit to scan the server's current working directory.", cli: "[dir]" }],
             input: r#"{"type":"object","properties":{"dir":{"anyOf":[{"type":"string"},{"type":"null"}]}},"additionalProperties":true}"#,
             output: r#"{"type":"object","properties":{"root":{"type":"string"},"name":{"type":"string"},"scannedFiles":{"type":"number"},"truncations":{"type":"array","items":{"type":"object","properties":{"reason":{"type":"string","enum":["ecosystemManifestOutput","ecosystemsOutput","frameworksOutput","gitFileListBytes","jsonOutputBytes","languageLocations","languageLocationsOutput","languagesOutput","manifestCollection","manifestReadBytes","manifestTotalReadBytes","maxDepth","maxFiles","textOutputBytes","outputValueBytes","toolingEvidenceCollection","toolingEvidenceOutput","toolingOutput","truncationReasons","truncationReasonsOutput","warnings"]},"limit":{"type":"number"},"observed":{"anyOf":[{"type":"number"},{"type":"null"}]},"omitted":{"anyOf":[{"type":"number"},{"type":"null"}]},"subject":{"anyOf":[{"type":"string"},{"type":"null"}]}},"required":["reason","limit"],"additionalProperties":true}},"languages":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"files":{"type":"number"},"locations":{"type":"array","items":{"type":"string"}},"confidence":{"type":"string","enum":["authoritative","strong","heuristic"]}},"required":["name","files","locations","confidence"],"additionalProperties":true}},"ecosystems":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"manifests":{"type":"array","items":{"type":"string"}},"confidence":{"type":"string","enum":["authoritative","strong","heuristic"]}},"required":["name","manifests","confidence"],"additionalProperties":true}},"tooling":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"kinds":{"type":"array","items":{"type":"string","enum":["package manager","linter","formatter","task runner","build tool","test runner","git hook","release tool"]}},"evidence":{"type":"array","items":{"type":"string"}},"confidence":{"type":"string","enum":["authoritative","strong","heuristic"]}},"required":["name","kinds","evidence","confidence"],"additionalProperties":true}},"frameworks":{"type":"array","items":{"type":"object","properties":{"name":{"type":"string"},"via":{"type":"string"},"confidence":{"type":"string","enum":["authoritative","strong","heuristic"]}},"required":["name","via","confidence"],"additionalProperties":true}},"warnings":{"type":"array","items":{"type":"string"}}},"required":["root","name","scannedFiles","truncations","languages","ecosystems","tooling","frameworks","warnings"],"additionalProperties":true}"#,
             annotations: r#"{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#,
@@ -29,6 +62,8 @@ priv fn tools() -> Vec<ToolData> {
         ToolData {
             name: "command_help",
             description: "Show context CLI help. Omit name for the full command overview, or pass a command name to scope help.",
+            cli: "context help [name]",
+            parameters: [Parameter { name: "name", kind: "string", description: "Optional command to scope help to.", cli: "[name]" }],
             input: r#"{"type":"object","properties":{"name":{"anyOf":[{"type":"string"},{"type":"null"}]}},"additionalProperties":true}"#,
             output: "",
             annotations: r#"{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}"#,

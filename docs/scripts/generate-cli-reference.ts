@@ -1,12 +1,34 @@
 import { writeFile, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import {
-  cliCommands,
-  type CliArgumentSpec,
-  type CliCommandSpec,
-  type CliOptionSpec,
-} from "../../src/cli/spec.ts";
+import { fromBlood } from "./from-blood.ts";
+
+/** `context.cli.CommandSpec` and its parts, as far as this page reads them. */
+interface CliOptionSpec {
+  readonly name: string;
+  readonly short: string;
+  readonly value_name: string;
+  readonly description: string;
+}
+
+interface CliArgumentSpec {
+  readonly name: string;
+  readonly description: string;
+  readonly choices: readonly string[];
+}
+
+interface CliCommandSpec {
+  readonly name: string;
+  readonly summary: string;
+  readonly usage: string;
+  readonly description: readonly string[];
+  readonly modes: readonly string[];
+  readonly options: readonly CliOptionSpec[];
+  readonly arguments: readonly CliArgumentSpec[];
+  readonly examples: readonly string[];
+}
+
+const cliCommands: readonly CliCommandSpec[] = JSON.parse(fromBlood("cli"));
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -23,20 +45,9 @@ function optionLabel(option: CliOptionSpec): string {
 
   if (option.short) parts.push(code(option.short));
 
-  if (option.valueName) parts.push(code(`<${option.valueName}>`));
+  if (option.value_name) parts.push(code(`<${option.value_name}>`));
 
   return parts.join(" ");
-}
-
-function optionDescription(option: CliOptionSpec): string {
-  let desc = option.description;
-
-  if (option.choices?.length) {
-    const values = option.choices.map((c) => code(c.value)).join(", ");
-    desc += ` (one of: ${values})`;
-  }
-
-  return desc;
 }
 
 function renderOptions(options: readonly CliOptionSpec[]): void {
@@ -49,7 +60,7 @@ function renderOptions(options: readonly CliOptionSpec[]): void {
   push("| --- | --- |");
 
   for (const option of visible) {
-    push(`| ${optionLabel(option)} | ${optionDescription(option)} |`);
+    push(`| ${optionLabel(option)} | ${option.description} |`);
   }
 
   push();
@@ -63,12 +74,10 @@ function renderArguments(args: readonly CliArgumentSpec[]): void {
   push("| --- | --- |");
 
   for (const arg of args) {
-    let desc = arg.description ?? "";
+    let desc = arg.description;
 
-    if (arg.repeatable) desc += desc ? " (repeatable)" : "Repeatable.";
-
-    if (arg.choices?.length) {
-      const values = arg.choices.map((c) => code(c.value)).join(", ");
+    if (arg.choices.length) {
+      const values = arg.choices.map(code).join(", ");
       desc += `${desc && !/[.!?)]$/.test(desc) ? "." : ""}${desc ? " " : ""}One of: ${values}.`;
     }
 
@@ -78,36 +87,28 @@ function renderArguments(args: readonly CliArgumentSpec[]): void {
   push();
 }
 
-function renderCommand(
-  command: CliCommandSpec,
-  prefix: string,
-  depth: number,
-): void {
-  const heading = "#".repeat(depth);
-  const fullName = `${prefix}${command.name}`.trim();
-
-  const visibleOptions =
-    command.options?.filter((o) => o.name !== "--help") ?? [];
+function renderCommand(command: CliCommandSpec): void {
+  const visibleOptions = command.options.filter((o) => o.name !== "--help");
 
   const usage = visibleOptions.length
     ? command.usage
-    : command.usage?.replace(/\s*\[options\]/g, "");
+    : command.usage.replace(/\s*\[options\]/g, "");
 
-  push(`${heading} ${code(`context ${fullName}`)}`);
+  push(`## ${code(`context ${command.name}`)}`);
   push();
   push(command.summary);
   push();
   push("```text");
-  push(`context ${fullName}${usage ? ` ${usage}` : ""}`);
+  push(`context ${command.name}${usage ? ` ${usage}` : ""}`);
   push("```");
   push();
 
-  if (command.description?.length) {
+  if (command.description.length) {
     for (const paragraph of command.description) push(paragraph);
     push();
   }
 
-  if (command.modes?.length) {
+  if (command.modes.length) {
     push("**Modes**");
     push();
     push("```text");
@@ -117,11 +118,11 @@ function renderCommand(
     push();
   }
 
-  if (command.options?.length) renderOptions(command.options);
+  renderOptions(command.options);
 
-  if (command.arguments?.length) renderArguments(command.arguments);
+  renderArguments(command.arguments);
 
-  if (command.examples?.length) {
+  if (command.examples.length) {
     push("**Examples**");
     push();
     push("```bash");
@@ -129,11 +130,6 @@ function renderCommand(
     for (const example of command.examples) push(example);
     push("```");
     push();
-  }
-
-  if (command.commands?.length) {
-    for (const sub of command.commands)
-      renderCommand(sub, `${fullName} `, depth + 1);
   }
 }
 
@@ -150,7 +146,7 @@ push("---");
 push();
 
 push(
-  "<!-- Generated from src/cli/spec.ts by `mise run docs:gen:cli`. Do not edit by hand. -->",
+  "<!-- Generated from blood/cli/spec.blood by `mise run docs:gen:cli`. Do not edit by hand. -->",
 );
 
 push();
@@ -161,7 +157,7 @@ push(
 
 push();
 
-for (const command of cliCommands) renderCommand(command, "", 2);
+for (const command of cliCommands) renderCommand(command);
 
 await mkdir(path.dirname(outFile), { recursive: true });
 

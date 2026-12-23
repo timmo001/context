@@ -4,12 +4,13 @@
 namespace context.cli
 
 /// What an option takes: nothing, or a `--since` time.
-@derive(Copy)
+@derive(Copy, std.Json)
 pub enum ValueKind {
     Flag,
     Since,
 }
 
+@derive(std.Json)
 pub struct OptionSpec {
     pub name: str,
     pub short: str = "",
@@ -19,6 +20,7 @@ pub struct OptionSpec {
     pub value: ValueKind = .Flag,
 }
 
+@derive(std.Json)
 pub struct ArgumentSpec {
     pub name: str,
     pub description: str = "",
@@ -27,6 +29,7 @@ pub struct ArgumentSpec {
     pub choices: Vec<str> = [],
 }
 
+@derive(std.Json)
 pub struct CommandSpec {
     pub name: str,
     pub summary: str,
@@ -189,3 +192,6 @@ priv fn help() -> CommandSpec {
 
 /// Every command, in the order help lists them.
 pub fn commands() -> Vec<CommandSpec> { [git(), stack(), mcp(), agent(), completions(), help()] }
+
+/// The commands as JSON, for the docs generator.
+pub fn docs_json() -> str { std.json.encode(commands()) }

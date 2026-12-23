@@ -16,7 +16,7 @@
     "brand": "bun scripts/brand-images.ts",
     "gen:cli": "bun scripts/generate-cli-reference.ts && bunx prettier --write src/content/docs/cli/commands.md",
     "gen:mcp": "bun scripts/generate-mcp-reference.ts && bunx prettier --write src/content/docs/mcp/tools.md",
-    "gen": "bun run --parallel gen:cli gen:mcp"
+    "gen": "bun run gen:cli && bun run gen:mcp"
   },
   "dependencies": {
     "@astrojs/cloudflare": "14.4.11",

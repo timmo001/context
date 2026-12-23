@@ -83,7 +83,7 @@ depends = [
 description = "Build the Blood version of context to dist/context-blood"
 dir = "blood"
 wait_for = ["blood:check", "blood:test"]
-run = "blood build -o ../dist/context-blood --release"
+run = "blood build context.main -o ../dist/context-blood --release"
 
 [tasks."blood:test"]
 description = "Run the Blood tests"

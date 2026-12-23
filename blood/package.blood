@@ -1,6 +1,6 @@
 Package {
     name: "context"
-    entry: "context.main"
+    // No `entry`: `context.main` and `context.docs.main` are both programs, so `blood build` names one.
     // `context mcp` waits on stdin a while at a time through `std.os.Libc`, to notice signals.
     ffi: Ffi {}
     deps: [Dep { name: "toml", source: .Blood }]
