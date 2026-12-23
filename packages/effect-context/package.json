@@ -1,6 +1,6 @@
 {
   "name": "@timmo001/effect-context",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Effect library for git branch and tech-stack context, as used by the context CLI and MCP server",
   "keywords": [
     "effect",
@@ -46,7 +46,7 @@
     "prepack": "bun run build"
   },
   "dependencies": {
-    "@timmo001/effect-gh": "1.0.1"
+    "@timmo001/effect-gh": "1.0.2"
   },
   "peerDependencies": {
     "@effect/platform-node": "^4.0.1",
