@@ -20,6 +20,7 @@ run = "bun install --frozen-lockfile"
 
 [tasks.build]
 description = "Compile the context binary to dist/context"
+depends = ["blood:install"]
 dir = "blood"
 wait_for = ["blood:check", "blood:test"]
 run = "blood build context.main -o ../dist/context --release"
@@ -67,15 +68,22 @@ depends = [
   "blood:check",
 ]
 
+[tasks."blood:install"]
+description = "Fetch the packages blood/package.lock pins"
+dir = "blood"
+run = "blood pkg fetch"
+
 # Two `blood` processes can't use its store at once, so the tasks that run it wait for each other.
 [tasks."blood:test"]
 description = "Run the Blood tests"
+depends = ["blood:install"]
 dir = "blood"
 wait_for = ["blood:check", "docs:gen"]
 run = "blood test"
 
 [tasks."blood:check"]
 description = "Type-check and lint the Blood code"
+depends = ["blood:install"]
 dir = "blood"
 run = [
   "blood check",
@@ -153,21 +161,21 @@ run = "bun run preview"
 
 [tasks."docs:gen:cli"]
 description = "Regenerate CLI command reference"
-depends = ["install"]
+depends = ["install", "blood:install"]
 wait_for = ["blood:check"]
 dir = "docs"
 run = "bun run gen:cli"
 
 [tasks."docs:gen:mcp"]
 description = "Regenerate MCP tool reference"
-depends = ["install"]
+depends = ["install", "blood:install"]
 wait_for = ["blood:check", "docs:gen:cli"]
 dir = "docs"
 run = "bun run gen:mcp"
 
 [tasks."docs:gen"]
 description = "Regenerate generated docs"
-depends = ["install"]
+depends = ["install", "blood:install"]
 wait_for = ["blood:check"]
 dir = "docs"
 run = "bun run gen"

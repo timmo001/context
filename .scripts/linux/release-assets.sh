@@ -34,6 +34,7 @@ mkdir -p "$root" "$assets" "$completions"
 # A generic CPU and no DT_RELR, so the build starts on older processors and glibc.
 (
   cd blood
+  blood pkg fetch
   BLOOD_CPU=generic BLOOD_NO_RELR=1 BLOOD_OBJ_CACHE=0 \
     blood build context.main -o "../$root/context" --release
 )
