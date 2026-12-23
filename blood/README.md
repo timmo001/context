@@ -7,6 +7,10 @@ exit codes. No other command is ported.
 
 It needs `blood` (0.0.19) on `PATH` and `git`.
 
+The file list comes from the `git` command. Blood's `git` package was tried and
+not kept: it never reads `core.excludesFile`, and it differed on split and
+sparse indexes and on a target inside `.git`.
+
 ## Build, test and compare
 
 ```bash
@@ -37,5 +41,11 @@ coloured text through `script`, and prints the first differing bytes.
   more than 64 levels deep. Bun accepts a few thousand.
 - With `PATH` set to an empty string, the TypeScript version still finds `git`
   in the default directories; this one reports that it wasn't found.
+- With a `git` on `PATH` that isn't executable, the warning says
+  `PermissionDenied` where the TypeScript version says `NotFound`.
+- When the reader closes the pipe early, as `head` can, this one is ended by
+  `SIGPIPE` without a message. The TypeScript version prints an `EPIPE` trace
+  and exits 1. If whatever started it ignores `SIGPIPE`, this one prints
+  `context stack: Broken pipe` and exits 1.
 - With a timeout of a few milliseconds (`CONTEXT_COMMAND_TIMEOUT_MS`), which
   `git` command runs out of time is a race in both versions.

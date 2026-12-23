@@ -24,12 +24,10 @@ priv fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
             match move ran {
                 .Err(error) => fail_with("context stack: ${error.kind}"),
                 .Ok(out) => {
-                    // A reader that closed early, as `head` does, isn't a failure.
                     try {
                         std.sys.Stdio.write_out(out.view_of())?
                         0
                     } catch {
-                        std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, .. } => 0,
                         error => fail_with("context stack: ${error.kind}"),
                     }
                 },
