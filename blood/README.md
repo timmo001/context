@@ -63,6 +63,9 @@ the TypeScript version prints them, so change them when it changes.
   `Date.parse` guesses at, such as `March 5 2026`, are refused.
 - With `CONTEXT_COMMAND_TIMEOUT_MS=0`, the error gives the `git` command's status
   as -1; the TypeScript version gives 0 when `git` finished before the signal.
+- With `CONTEXT_COMMAND_MAX_OUTPUT_BYTES` set below what `git` writes at once,
+  whether the error gives status 0 or -1 is a race in both versions, and they
+  can answer differently. Output larger than a pipe holds gives -1 in both.
 
 `context stack`:
 
