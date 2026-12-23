@@ -89,8 +89,3 @@ the TypeScript version prints them, so change them when it changes.
   server exits; the TypeScript version lets them finish first.
 - A tool's `structuredContent` has its keys in `--json`'s order, not the output
   schema's.
-
-`context agent call`:
-
-- Ended by `SIGINT` or `SIGTERM`, this one dies at once and leaves a running
-  `git` to finish by itself; the TypeScript version stops it and exits 0.

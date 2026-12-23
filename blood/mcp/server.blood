@@ -74,7 +74,7 @@ priv fn stopping(shared: Shared, watcher: std.sys.SignalWatcher) -> bool needs {
 
 /// Reads messages until the client closes stdin, and waits for the requests still running. A
 /// signal cancels them and ends the process with status 0, as it does the original.
-priv fn session(shared: Shared, watcher: std.sys.SignalWatcher) needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+priv fn session(shared: Shared, watcher: std.sys.SignalWatcher) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let protocol: str = ""
     let pending = std.bytes.Bytes.new()
     scope {

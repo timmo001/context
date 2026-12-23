@@ -393,7 +393,7 @@ priv fn run_job(job: Job, limits: Limits) -> std.bytes.Bytes needs { std.sys.Clo
     let answer = if job.tool.is_empty() {
         resource(job.uri.view_of(), limits)
     } else {
-        let members = members_of(job.arguments.clone())
+        let members = members_of(job.arguments)
         if job.tool == "git_context" {
             git_context(members, limits)
         } else if job.tool == "stack_context" {

@@ -154,11 +154,8 @@ priv fn run_tool(tool: str, members: Vec<context.lib.Member>, runner: context.gi
 }
 
 /// Runs `tool` (`git` or `stack`) with `input` in the current directory, and answers its JSON.
-pub fn call(tool: str, input: str) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { AgentError } {
+pub fn call(tool: str, input: str, runner: context.git.Runner, scan_ms: u64) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { AgentError } {
     let members = decode(tool, input)?
-    // The environment is read here: the task the limit runs the tool in can't.
-    let runner = context.git.runner_from_env("")
-    let scan_ms = context.stack.timeout_from_env()
     with_timeout(std.time.seconds(TIMEOUT_SECONDS)) { run_tool(tool, members, runner, scan_ms)? } catch {
         AgentError { message } => fail AgentError { message },
         std.tasks.Timeout { .. } => fail AgentError { message: "$tool timed out" },

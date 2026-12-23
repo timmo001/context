@@ -15,11 +15,7 @@ pub fn detect_at(cwd: str, dir: str, timeout_ms: u64) -> Snapshot needs { std.sy
 }
 
 /// What `context stack` writes to stdout.
-pub fn run_stack(args: context.cli.ParsedArgs) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let cwd = std.sys.Fs.resolve(".")?
-    let dir: str = if args.positionals.len() > 0 { args.positionals[0].clone() } else { "" }
-    let data = detect_at(cwd, dir, timeout_from_env())
-
+pub fn stack_output(args: context.cli.ParsedArgs, data: Snapshot) -> std.bytes.Bytes needs { std.sys.Env, std.sys.Stdio } {
     if context.cli.has_option(args, "--json") {
         let out = render_json(data)
         out.push_byte('\n')

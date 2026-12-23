@@ -1,6 +1,8 @@
 /// The `context` command.
 namespace context
 
+priv const STDIN_CHECK_NS: u64 = 20_000_000
+
 priv fn fail_with(message: str) -> u8 needs { std.sys.Env, std.sys.Stdio } {
     context.lib.print_error(message)
     1
@@ -19,27 +21,164 @@ priv fn write(command: str, out: [u8]) -> u8 needs { std.sys.Env, std.sys.Stdio 
     }
 }
 
-priv fn run_agent(parsed: context.cli.ParsedArgs) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
-    let count = parsed.positionals.len()
-    if count == 1 && parsed.positionals[0] == "tools" { return write("agent", context.agent.MANIFEST) }
-    if count != 2 || parsed.positionals[0] != "call" { return usage_error("context agent: use 'agent tools' or 'agent call <tool>'") }
+/// How long a signal can wait to be seen while a command works.
+priv const SIGNAL_CHECK_NS: u64 = 5_000_000
+
+/// Waits for a command's work, which says when it's `done`, or for `SIGINT` or `SIGTERM`,
+/// answering true for a signal. The caller then cancels the work, which stops whatever that is
+/// running; the command exits 0 and writes nothing, as the original does.
+priv fn signal_came(watcher: std.sys.SignalWatcher, done: std.sync.Channel<bool>) -> bool needs { std.sys.Signals } {
+    loop {
+        if done.recv_timeout(SIGNAL_CHECK_NS).is_ok() { return false }
+        let signal = try std.sys.Signals.try_recv(watcher)
+        if signal is .Ok(.Some(_)) { return true }
+    }
+}
+
+/// Stops watching, so a signal while the output is written ends the process as usual. True
+/// when one had already come.
+priv fn unwatch(move watcher: std.sys.SignalWatcher) -> bool needs { std.sys.Signals } {
+    let late = try std.sys.Signals.try_recv(watcher)
+    // Nothing to do about a watcher that will not close: the process is about to end.
+    let closed = try watcher.close()
+    match move closed {
+        .Ok(()) => {},
+        .Err(_) => {},
+    }
+    late is .Ok(.Some(_))
+}
+
+priv fn run_git(parsed: context.cli.ParsedArgs, move watcher: std.sys.SignalWatcher) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    context.git.warn_ignored(parsed)
+    // The environment is read here: a raced task can't.
+    let runner = context.git.runner_from_env("")
+    let options = context.git.options_from(parsed)
+    // Says the work is over, so waiting for it costs nothing.
+    let done = std.sync.Channel.new<bool>(1)
+    let ran: Option<std.Result<context.git.BranchContext, context.git.ContextError>> = scope {
+        let task = fork {
+            let out = try context.git.build_context(runner, options)
+            let _ = done.try_send(true)
+            out
+        }
+        if signal_came(watcher, done) {
+            std.tasks.Task.cancel(move task)
+            .None
+        } else {
+            .Some(std.tasks.Task.join_ok(move task))
+        }
+    }
+    std.sync.Channel.release(move done)
+    if unwatch(move watcher) { return 0 }
+    let .Some(built) = ran else { return 0 }
+    match move built {
+        .Err(error) => fail_with("[context git] ${error.message}"),
+        .Ok(data) => write("git", context.git.git_output_for(parsed, data).view_of()),
+    }
+}
+
+priv fn run_stack(parsed: context.cli.ParsedArgs, move watcher: std.sys.SignalWatcher) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let resolved = try std.sys.Fs.resolve(".")
+    let cwd: str = match move resolved {
+        .Ok(found) => found,
+        .Err(error) => {
+            let _ = unwatch(move watcher)
+            return fail_with("context stack: ${error.kind}")
+        },
+    }
+    let dir: str = if parsed.positionals.len() > 0 { parsed.positionals[0].clone() } else { "" }
+    let timeout_ms = context.stack.timeout_from_env()
+    // Says the work is over, so waiting for it costs nothing.
+    let done = std.sync.Channel.new<bool>(1)
+    let ran: Option<context.stack.Snapshot> = scope {
+        let task = fork {
+            let out = context.stack.detect_at(cwd, dir, timeout_ms)
+            let _ = done.try_send(true)
+            out
+        }
+        if signal_came(watcher, done) {
+            std.tasks.Task.cancel(move task)
+            .None
+        } else {
+            .Some(std.tasks.Task.join_ok(move task))
+        }
+    }
+    std.sync.Channel.release(move done)
+    if unwatch(move watcher) { return 0 }
+    let .Some(data) = ran else { return 0 }
+    write("stack", context.stack.stack_output(parsed, data).view_of())
+}
+
+priv fn run_call(parsed: context.cli.ParsedArgs, move watcher: std.sys.SignalWatcher) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
     let input = std.bytes.Bytes.new()
     loop {
-        let read = try std.sys.Stdio.read_in(mut input)
+        // Waits for stdin a while at a time, so a signal is seen while the caller holds it open.
+        let signal = try std.sys.Signals.try_recv(watcher)
+        if signal is .Ok(.Some(_)) {
+            let _ = unwatch(move watcher)
+            return 0
+        }
+        let read = try std.sys.read_fd_within(0, "context agent", mut input, STDIN_CHECK_NS, false)
         match move read {
             .Ok(found) => if found == 0 { break },
-            .Err(error) => return fail_with("context agent: ${error.kind}"),
+            .Err(error) => if error.kind != .TimedOut {
+                let _ = unwatch(move watcher)
+                return fail_with("context agent: ${error.kind}")
+            },
         }
     }
     let text = context.lib.decode_utf8(input.view_of())
-    let ran = try context.agent.call(parsed.positionals[1], text)
-    match move ran {
+    let tool = parsed.positionals[1].clone()
+    let runner = context.git.runner_from_env("")
+    let scan_ms = context.stack.timeout_from_env()
+    // Says the work is over, so waiting for it costs nothing.
+    let done = std.sync.Channel.new<bool>(1)
+    let ran: Option<std.Result<std.bytes.Bytes, context.agent.AgentError>> = scope {
+        let task = fork {
+            let out = try context.agent.call(tool, text, runner, scan_ms)
+            let _ = done.try_send(true)
+            out
+        }
+        if signal_came(watcher, done) {
+            std.tasks.Task.cancel(move task)
+            .None
+        } else {
+            .Some(std.tasks.Task.join_ok(move task))
+        }
+    }
+    std.sync.Channel.release(move done)
+    if unwatch(move watcher) { return 0 }
+    let .Some(answered) = ran else { return 0 }
+    match move answered {
         .Err(error) => fail_with(error.message),
         .Ok(out) => {
             out.push_byte('\n')
             write("agent", out.view_of())
         },
     }
+}
+
+/// Runs a command that starts others, watching for the signals that must stop them.
+priv fn run_stoppable(parsed: context.cli.ParsedArgs) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    // Opened before any thread starts, so every one of them leaves the signals to it.
+    let opened = try std.sys.Signals.open([.Int, .Term])
+    match move opened {
+        .Err(error) => fail_with("context ${parsed.command}: ${error.kind}"),
+        .Ok(watcher) => if parsed.command == "git" {
+            run_git(parsed, move watcher)
+        } else if parsed.command == "stack" {
+            run_stack(parsed, move watcher)
+        } else {
+            run_call(parsed, move watcher)
+        },
+    }
+}
+
+priv fn run_agent(parsed: context.cli.ParsedArgs) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let count = parsed.positionals.len()
+    if count == 1 && parsed.positionals[0] == "tools" { return write("agent", context.agent.MANIFEST) }
+    if count != 2 || parsed.positionals[0] != "call" { return usage_error("context agent: use 'agent tools' or 'agent call <tool>'") }
+    run_stoppable(parsed)
 }
 
 priv fn run_mcp() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
@@ -55,20 +194,7 @@ priv fn run_command(parsed: context.cli.ParsedArgs) -> u8 needs { std.os.Libc, s
     if command.is_empty() || context.cli.has_option(parsed, "--help") {
         return write(command, context.cli.render_help(command))
     }
-    if command == "git" {
-        let ran = try context.git.run_git(parsed)
-        return match move ran {
-            .Err(error) => fail_with("[context git] ${error.message}"),
-            .Ok(out) => write(command, out.view_of()),
-        }
-    }
-    if command == "stack" {
-        let ran = try context.stack.run_stack(parsed)
-        return match move ran {
-            .Err(error) => fail_with("context stack: ${error.kind}"),
-            .Ok(out) => write(command, out.view_of()),
-        }
-    }
+    if command == "git" || command == "stack" { return run_stoppable(parsed) }
     if command == "completions" {
         let shell = if parsed.positionals.is_empty() { "zsh" } else { parsed.positionals[0].clone() }
         return write(command, context.cli.render_completions(shell))

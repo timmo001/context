@@ -34,8 +34,8 @@ pub fn options_from(args: context.cli.ParsedArgs) -> Options {
     options
 }
 
-/// What `context git` writes to stdout.
-pub fn run_git(args: context.cli.ParsedArgs) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { ContextError } {
+/// Says which of `--diff` and `--branch-diff` `--json` leaves out.
+pub fn warn_ignored(args: context.cli.ParsedArgs) needs { std.sys.Env, std.sys.Stdio } {
     let json = context.cli.has_option(args, "--json")
     if json {
         let diff = context.cli.has_option(args, "--diff")
@@ -45,10 +45,11 @@ pub fn run_git(args: context.cli.ParsedArgs) -> std.bytes.Bytes needs { std.sys.
             context.lib.print_error("[context git] $which text-only and ignored with --json.")
         }
     }
+}
 
-    let data = build_context(runner_from_env(""), options_from(args))?
-
-    if json {
+/// What `context git` writes to stdout.
+pub fn git_output_for(args: context.cli.ParsedArgs, data: BranchContext) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    if context.cli.has_option(args, "--json") {
         let out = render_json(data)
         out.push_byte('\n')
         return out
