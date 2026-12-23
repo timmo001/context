@@ -4,6 +4,9 @@
 // The Arch PKGBUILDs are makepkg templates, not shell scripts. CI lints them.
 amends "package://github.com/timmo001/workflows/releases/download/20261215.0/hk-base@20261215.0.0#/base.pkl"
 
+// Shared skills are copies, checked in the repository they come from
+exclude = List(".agents/skills", ".mise")
+
 hooks {
   ["pre-push"] {
     steps {
