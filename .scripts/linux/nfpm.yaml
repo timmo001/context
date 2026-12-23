@@ -14,11 +14,11 @@ license: Apache-2.0
 overrides:
   deb:
     depends:
-      - libc6
+      - libc6 (>= 2.34)
       - git
   rpm:
     depends:
-      - glibc
+      - glibc >= 2.34
       - git
 contents:
   - src: dist/release/root/context
