@@ -26,7 +26,7 @@ esac
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 root=dist/release/root
 assets=dist/release/assets
-completions=.scripts/linux/completions
+completions=dist/release/completions
 
 rm -rf dist/release
 mkdir -p "$root" "$assets" "$completions"
