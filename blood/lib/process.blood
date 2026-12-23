@@ -4,8 +4,9 @@ namespace context.lib
 
 /// What one run answered.
 pub enum Run {
-    /// The command finished, or wrote past the cap and was stopped (`truncated`).
-    Done { code: u8, stdout: Vec<u8>, stderr: Vec<u8>, truncated: bool },
+    /// The command finished, or wrote past the cap and was stopped (`truncated`). `code` is -1 for
+    /// one a signal ended, as the original reports it.
+    Done { code: i64, stdout: Vec<u8>, stderr: Vec<u8>, truncated: bool },
     TimedOut,
     /// It couldn't be run, with the original's message.
     Failed { message: str },
@@ -31,9 +32,9 @@ pub fn run_bounded(program: str, args: Vec<str>, cwd: str, max_bytes: u64, timeo
             // A full buffer means stdout itself ran over, not only stderr.
             let over = truncated && stdout.len() >= max_bytes
             match status {
-                .Code { code } => .Done { code, stdout, stderr, truncated: over },
+                .Code { code } => .Done { code: code.to_i64(), stdout, stderr, truncated: over },
                 _ => if over {
-                    .Done { code: 0, stdout, stderr, truncated: true }
+                    .Done { code: -1, stdout, stderr, truncated: true }
                 } else {
                     failure("Unknown", "exitCode", program, args)
                 },

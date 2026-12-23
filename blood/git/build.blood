@@ -44,10 +44,10 @@ priv fn git(runner: Runner, args: Vec<str>) -> str needs { std.sys.Process } fai
         .Done { code, stdout, stderr, truncated } => {
             if truncated || stdout.len() + stderr.len() > max {
                 // The original reports the status git ended with, 0 when it had already finished.
-                fail GitFailure { code: code.to_i64(), reason: .OutputLimit, stderr: context.lib.decode_utf8(stderr.view_of()) }
+                fail GitFailure { code, reason: .OutputLimit, stderr: context.lib.decode_utf8(stderr.view_of()) }
             }
             if code != 0 {
-                fail GitFailure { code: code.to_i64(), reason: .Exit, stderr: context.lib.decode_utf8(stderr.view_of()) }
+                fail GitFailure { code, reason: .Exit, stderr: context.lib.decode_utf8(stderr.view_of()) }
             }
             context.lib.decode_utf8(stdout.view_of())
         },
