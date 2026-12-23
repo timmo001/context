@@ -11,6 +11,8 @@ python = "3.15.2"
 "npm:markdownlint-cli2" = "0.25.0"
 jactionlint = "2.7.2"
 shellcheck = "0.12.0"
+# The Blood version of context. blood/package.lock pins the same release.
+"github:anomalyco/blood" = "0.0.19"
 
 [tasks.install]
 description = "Install context dependencies"
@@ -43,7 +45,7 @@ run = [
 
 [tasks.test]
 description = "Run context tests"
-depends = ["install"]
+depends = ["install", "blood:test"]
 run = "bun test"
 
 [tasks.lint]
@@ -66,17 +68,27 @@ run = "bun run format:check"
 
 [tasks.check]
 description = "Lint, type-check, verify formatting, build the library package and check the docs site"
-depends = ["lint", "typecheck", "format:check", "build:packages", "docs:check"]
+depends = [
+  "lint",
+  "typecheck",
+  "format:check",
+  "build:packages",
+  "docs:check",
+  "blood:check",
+]
 
-# The experimental Blood port of `context`. It uses the globally installed Blood.
+# The experimental Blood port of `context`. Two `blood` processes can't use its store at once, so the
+# tasks that run it wait for each other.
 [tasks."blood:build"]
 description = "Build the Blood version of context to dist/context-blood"
 dir = "blood"
+wait_for = ["blood:check", "blood:test"]
 run = "blood build -o ../dist/context-blood --release"
 
 [tasks."blood:test"]
 description = "Run the Blood tests"
 dir = "blood"
+wait_for = ["blood:check", "docs:gen"]
 run = "blood test"
 
 [tasks."blood:check"]
@@ -164,18 +176,21 @@ run = "bun run preview"
 [tasks."docs:gen:cli"]
 description = "Regenerate CLI command reference"
 depends = ["install"]
+wait_for = ["blood:check"]
 dir = "docs"
 run = "bun run gen:cli"
 
 [tasks."docs:gen:mcp"]
 description = "Regenerate MCP tool reference"
 depends = ["install"]
+wait_for = ["blood:check", "docs:gen:cli"]
 dir = "docs"
 run = "bun run gen:mcp"
 
 [tasks."docs:gen"]
 description = "Regenerate generated docs"
 depends = ["install"]
+wait_for = ["blood:check"]
 dir = "docs"
 run = "bun run gen"
 

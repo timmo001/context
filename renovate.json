@@ -15,6 +15,11 @@
       "allowedVersions": "<15"
     },
     {
+      "description": "Blood's version is also locked in blood/package.lock, which no updater can move. Update it by hand: mise.toml, mise.lock and `blood pkg lock`.",
+      "matchDepNames": ["anomalyco/blood", "github:anomalyco/blood"],
+      "enabled": false
+    },
+    {
       "description": "jactionlint 3.0.0 is the project renamed to arbitre, which mise can't verify under the jactionlint name. Hold on 2.x until the move to arbitre.",
       "matchPackageNames": ["jactionlint", "jdx/jactionlint"],
       "allowedVersions": "<3"
