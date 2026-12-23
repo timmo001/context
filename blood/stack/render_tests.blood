@@ -1,0 +1,52 @@
+/// The behaviour of `test/stack/renderers.test.ts`.
+namespace context.stack
+
+priv fn snapshot() -> Snapshot {
+    Snapshot { root: "/tmp/repo", name: "repo", scanned_files: 1, truncations: Vec.new(), languages: Vec.new(), ecosystems: Vec.new(), tooling: Vec.new(), frameworks: Vec.new(), warnings: Vec.new() }
+}
+
+priv fn with_manifests(count: u64, prefix: str, suffix: str) -> Snapshot {
+    let manifests: Vec<str> = Vec.new()
+    for index in 0..count { manifests.push("${prefix}${index}${suffix}") }
+    let data = snapshot()
+    data.ecosystems.push(Ecosystem { name: "npm", manifests })
+    data
+}
+
+priv fn repeated(piece: str, count: u64) -> str {
+    let out = ""
+    for _ in 0..count { out.push(piece) }
+    out
+}
+
+priv fn text_of(out: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(out.view_of()) }
+
+test "JSON reports the output list caps" {
+    let payload = text_of(render_json(with_manifests(15, "p/", ".json")))
+    assert !payload.contains("\"truncated\"")
+    assert payload.contains("{\"reason\":\"ecosystemManifestOutput\",\"limit\":12,\"observed\":15,\"omitted\":3,\"subject\":\"npm\"}")
+    assert payload.contains("\"p/11.json\"]")
+    assert !payload.contains("p/12.json")
+}
+
+test "JSON bounds values and total output" {
+    let data = snapshot()
+    data.root = "/${repeated("r", 20_000)}"
+    for _ in 0..50 { data.warnings.push(repeated("w", 20_000)) }
+    let payload = text_of(render_json(data))
+    assert payload.len() <= JSON_OUTPUT_BYTES
+    assert payload.starts_with("{\"root\":\"/${repeated("r", OUTPUT_VALUE_BYTES - 1)}\",")
+    assert payload.contains("\"reason\":\"outputValueBytes\"")
+    assert payload.contains("\"reason\":\"warnings\"")
+}
+
+test "text escapes control characters and reports output caps" {
+    let data = with_manifests(8, "path/", "\u{1b}[2J.json")
+    data.root = "/tmp/repo\u{1b}[31m\nforged"
+    let text = text_of(render_text(data, context.lib.Styler { colour: false }))
+    assert !text.contains("\u{1b}")
+    assert text.contains("\\x1b")
+    assert text.contains("\\n")
+    assert text.contains("ecosystemManifestOutput: limit=6 observed=8 omitted=2 subject=npm")
+    assert text.len() <= TEXT_OUTPUT_BYTES
+}

@@ -1,0 +1,57 @@
+/// The behaviour of `test/stack/manifestParsers.test.ts`.
+namespace context.stack
+
+priv fn listed(names: Vec<str>) -> str { std.text.join(names, ",") }
+
+test "go.mod: only require directives count" {
+    let text = "\nmodule example.test/project\n\n// github.com/gin-gonic/gin is documentation, not a dependency.\nrequire github.com/spf13/cobra v1.9.1\nrequire (\n  github.com/charmbracelet/bubbletea v1.3.4\n  \"github.com/labstack/echo\" v4.13.3 // indirect\n)\nreplace github.com/gofiber/fiber => ../fiber\nexclude github.com/gin-gonic/gin v1.10.0\n"
+    assert listed(go_mod_dependencies(text)) == "github.com/charmbracelet/bubbletea,github.com/labstack/echo,github.com/spf13/cobra"
+}
+
+test "Cargo: dependency tables, dotted keys, targets and workspace dependencies" {
+    let text = "\n[dependencies]\ntokio = \"1\"\nrenamed-serde = { package = \"serde\", version = \"1\" }\n\n[dev-dependencies.pretty_assertions]\nversion = \"1\"\n\n[build-dependencies]\ncc = \"1\"\n\n[target.'cfg(unix)'.dependencies]\naxum = \"0.8\"\n\n[workspace.dependencies]\nactix-web = \"4\"\n\n[workspace.dependencies.tracing]\nversion = \"0.1\"\n\n[package.metadata.dependencies]\nserde_json = \"1\"\n"
+    let found = try cargo_dependencies(text)
+    match found {
+        .Ok(names) => assert listed(names.clone()) == "actix-web,axum,cc,pretty_assertions,serde,tokio,tracing",
+        .Err(_) => assert false,
+    }
+}
+
+test "pyproject: the dependency containers" {
+    let text = "\n[project]\ndependencies = [\"Django>=5\", \"FastAPI[standard] ~= 0.115\"]\n\n[project.optional-dependencies]\ntest = [\"PyTest>=8\"]\n\n[dependency-groups]\nlint = [\"Ruff==0.12\"]\n\n[build-system]\nrequires = [\"setuptools>=75\"]\n\n[tool.poetry.dependencies]\npython = \"^3.13\"\nFlask = \"^3\"\n\n[tool.poetry.group.dev.dependencies]\nBlack = \"^25\"\n\n[tool.pdm.dev-dependencies]\ndocs = [\"mkdocs>=1\"]\n\n[tool.uv]\ndev-dependencies = [\"httpx>=0.28\"]\n\n[tool.hatch.envs.default]\ndependencies = [\"coverage[toml]\"]\n\n[tool.unrelated]\ndependencies = [\"homeassistant\"]\n"
+    let found = try pyproject_dependencies(text)
+    match found {
+        .Ok(names) => assert listed(names.clone()) == "black,coverage,django,fastapi,flask,httpx,mkdocs,pytest,ruff,setuptools",
+        .Err(_) => assert false,
+    }
+}
+
+test "pyproject: malformed containers are ignored, valid ones kept" {
+    let text = "\n[project]\ndependencies = \"Django\"\n\n[project.optional-dependencies]\ntest = [\"PyTest>=8\", 42]\n\n[tool.uv]\ndev-dependencies = { ruff = \"0.12\" }\n"
+    let found = try pyproject_dependencies(text)
+    match found {
+        .Ok(names) => assert listed(names.clone()) == "pytest",
+        .Err(_) => assert false,
+    }
+}
+
+test "requirements: names are normalised; comments, options and URLs ignored" {
+    assert python_requirement_name("Foo_Bar[baz] ~= 1.2 ; python_version > '3'") == .Some("foo-bar")
+    let text = "\n# pytest must not be inferred from this comment\nDjango[postgres]>=5.1  # runtime\nRUFF==0.12.1\n-r other.txt\n--index-url https://example.invalid/simple\nhttps://example.invalid/archive.whl\nFastAPI @ https://example.invalid/fastapi.whl\n"
+    assert listed(requirements_dependencies(text)) == "django,fastapi,ruff"
+}
+
+test "Pipfile: the package tables" {
+    let text = "\n[packages]\nDjango = \"*\"\nhome_assistant = { version = \"*\", extras = [\"recommended\"] }\n\n[dev-packages]\nPyTest = \"*\"\n\n[scripts]\nruff = \"ruff check\"\n"
+    let found = try pipfile_dependencies(text)
+    match found {
+        .Ok(names) => assert listed(names.clone()) == "django,home-assistant,pytest",
+        .Err(_) => assert false,
+    }
+}
+
+test "setup.py: literal dependency lists in the setup call only" {
+    let text = "\noutside = [\"Django\"]\ninstall_requires = [\"Flask\"]\n\nsetup(\n    name=\"sample\",\n    install_requires=[\"FastAPI>=0.115\", \"PyTest[testing]\"],\n    extras_require={\n        \"lint\": [\"Ruff\", \"Black>=25\"],\n    },\n)\n"
+    assert listed(setup_py_dependencies(text)) == "black,fastapi,pytest,ruff"
+    assert listed(setup_py_dependencies("\ndeps = [\"Django\"]\nsetup(name=\"sample\", install_requires=deps)\n")) == ""
+}

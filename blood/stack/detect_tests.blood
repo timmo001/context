@@ -1,0 +1,208 @@
+/// The behaviour of `test/stack/detect.test.ts`.
+namespace context.stack
+
+priv fn repository() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let dir = std.test.TempDir.new()?
+    git(dir.path(), ["init", "--quiet"])
+    dir
+}
+
+priv fn discard(move dir: std.r#test.TempDir) needs { std.sys.Fs } {
+    let _ = try std.test.TempDir.close(move dir)
+}
+
+priv fn git(root: str, args: Vec<str>) needs { std.sys.Process } {
+    let _ = context.lib.run_bounded("git", args, root, 65_536, 30_000)
+}
+
+/// Writes `file` under `root`, making its directories.
+priv fn write(root: str, file: str, content: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes: [u8] = file
+    let prefix = "${root}/"
+    loop (start: u64 = 0) {
+        let end = std.bytes.find_byte(bytes, start, bytes.len(), '/')
+        prefix.push(file[start..end])
+        if end >= bytes.len() { break }
+        let made = try std.sys.Fs.create_dir(prefix)
+        let _ = made
+        prefix.push("/")
+        continue(end + 1)
+    }
+    let data: [u8] = content
+    std.sys.Fs.write_atomic(prefix, data)?
+}
+
+priv fn scan(root: str, max_depth: u64, max_files: u64) -> Snapshot needs { std.sys.Fs, std.sys.Process } {
+    detect(Options { root: root.clone(), timeout_ms: 30_000, max_depth, max_files })
+}
+
+priv fn scan_defaults(root: str) -> Snapshot needs { std.sys.Fs, std.sys.Process } {
+    scan(root, MAX_DEPTH, MAX_FILES)
+}
+
+priv fn manifests_of(data: Snapshot, ecosystem: str) -> Vec<str> {
+    for found in data.ecosystems {
+        if found.name == ecosystem { return found.manifests.clone() }
+    }
+    Vec.new()
+}
+
+priv fn has(data: Snapshot, reason: str, limit: u64, observed: u64, omitted: Option<u64>, subject: Option<str>) -> bool {
+    for entry in data.truncations {
+        if entry.reason == reason && entry.limit == limit && entry.observed == .Some(observed) && entry.omitted == omitted && entry.subject == subject {
+            return true
+        }
+    }
+    false
+}
+
+priv fn framework_names(data: Snapshot) -> str {
+    let names: Vec<str> = Vec.new()
+    for framework in data.frameworks { names.push(framework.name.clone()) }
+    std.text.join(names, ",")
+}
+
+priv fn tool_names(data: Snapshot) -> str {
+    let names: Vec<str> = Vec.new()
+    for tool in data.tooling { names.push(tool.name.clone()) }
+    std.text.join(names, ",")
+}
+
+test "repository names that shadow built-ins are ordinary" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        write(root, "constructor", "")?
+        write(root, "toString", "")?
+        write(root, "package.json", "{\"packageManager\":\"toString@1.0.0\",\"dependencies\":{\"constructor\":\"1\",\"effect\":\"1\",\"toString\":\"1\"}}")?
+        let data = scan_defaults(root)
+        assert data.languages.len() == 1
+        assert data.languages[0].name == "JSON"
+        assert data.languages[0].files == 1
+        assert std.text.join(data.languages[0].locations.clone(), ",") == "."
+        assert framework_names(data) == "Effect"
+        assert data.tooling.is_empty()
+    }
+}
+
+test "ignored directories are skipped before the depth and file caps" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        write(root, "node_modules/deep/ignored.ts", "")?
+        write(root, "target", "")?
+        let data = scan(root, 1, 1)
+        assert data.scanned_files == 1
+        assert data.languages.is_empty()
+        assert data.truncations.is_empty()
+    }
+}
+
+test "the file and depth caps report exact counts" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        write(root, "a.ts", "")?
+        write(root, "b.ts", "")?
+        write(root, "one/two/deep.py", "")?
+        let data = scan(root, 1, 1)
+        assert data.scanned_files == 1
+        assert has(data, "maxDepth", 1, 2, .Some(1), .None)
+        assert has(data, "maxFiles", 1, 2, .None, .None)
+    }
+}
+
+test "workflows are matched by path segments" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        write(root, ".github/workflows/root.yml", "")?
+        write(root, "packages/app/.github/workflows/nested.yaml", "")?
+        write(root, "x.github/workflows/not-a-workflow.yml", "")?
+        write(root, ".github/workflows-old/not-a-workflow.yml", "")?
+        let data = scan_defaults(root)
+        assert std.text.join(manifests_of(data, "github-actions"), ",") == ".github/workflows/root.yml,packages/app/.github/workflows/nested.yaml"
+    }
+}
+
+test "manifest and source symlinks are refused" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        let outside = std.test.TempDir.new()?
+        defer discard(move outside)
+        write(outside.path(), "package.json", "{\"dependencies\":{\"effect\":\"1\"}}")?
+        write(outside.path(), "source.ts", "export {};\n")?
+        std.sys.Fs.symlink(outside.join("package.json")?, "${root}/package.json")?
+        std.sys.Fs.symlink(outside.join("source.ts")?, "${root}/source.ts")?
+        let data = scan_defaults(root)
+        assert data.scanned_files == 0
+        assert data.ecosystems.is_empty()
+        assert data.frameworks.is_empty()
+        assert data.languages.is_empty()
+    }
+}
+
+test "an oversized manifest is skipped with a warning" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        let content = "{\"padding\":\""
+        for _ in 0..1_048_576 { content.push("x") }
+        content.push("\"}")
+        write(root, "package.json", content)?
+        let data = scan_defaults(root)
+        assert has(data, "manifestReadBytes", 1_048_576, 1_048_590, .Some(14), .Some("package.json"))
+        assert std.text.join(data.warnings.clone(), "|") == "Skipped package.json; it exceeds the manifest read limit."
+    }
+}
+
+test "manifest and evidence collection are capped" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        for index in 0..130 {
+            let name = if index < 10 { "00${index}" } else if index < 100 { "0${index}" } else { "${index}" }
+            write(root, "packages/${name}/package.json", "{\"packageManager\":\"bun@1.3.${index}\"}")?
+        }
+        let data = scan_defaults(root)
+        assert manifests_of(data, "npm").len() == 128
+        assert has(data, "manifestCollection", 128, 130, .Some(2), .Some("npm"))
+        assert has(data, "toolingEvidenceCollection", 64, 128, .Some(64), .Some("Bun"))
+    }
+}
+
+test "declared dependencies are authoritative" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        write(root, "go.mod", "module example.test/project\n// github.com/gin-gonic/gin\nrequire github.com/spf13/cobra v1.9.1\n")?
+        write(root, "Cargo.toml", "[dependencies]\ntokio = \"1\"\n# axum = \"0.8\"\n")?
+        write(root, "requirements-dev.txt", "# django and black are only comments\nPyTest>=8\nRUFF==0.12\n")?
+        let data = scan_defaults(root)
+        assert framework_names(data) == "Cobra,pytest,Tokio"
+        assert data.frameworks[0].via == "go dep: github.com/spf13/cobra"
+        assert data.frameworks[1].via == "python dep: pytest"
+        assert data.frameworks[2].via == "cargo dep: tokio"
+        assert tool_names(data) == "Cargo,Go modules,pytest,Ruff"
+    }
+}
+
+test "a manifest that doesn't parse warns once" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        write(root, "package.json", "{")?
+        let data = scan_defaults(root)
+        assert std.text.join(data.warnings.clone(), "|") == "Could not parse package.json."
+    }
+}
