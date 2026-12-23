@@ -1,6 +1,7 @@
 /// The terminal styles of the text output.
 namespace context.lib
 
+@derive(Copy)
 pub struct Styler {
     pub colour: bool,
 }

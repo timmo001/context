@@ -159,7 +159,7 @@ test "an oversized manifest is skipped with a warning" {
         write(root, "package.json", content)?
         let data = scan_defaults(root)
         assert has(data, "manifestReadBytes", 1_048_576, 1_048_590, .Some(14), .Some("package.json"))
-        assert std.text.join(data.warnings.clone(), "|") == "Skipped package.json; it exceeds the manifest read limit."
+        assert std.text.join(data.warnings, "|") == "Skipped package.json; it exceeds the manifest read limit."
     }
 }
 
@@ -203,6 +203,6 @@ test "a manifest that doesn't parse warns once" {
         let root = dir.path()
         write(root, "package.json", "{")?
         let data = scan_defaults(root)
-        assert std.text.join(data.warnings.clone(), "|") == "Could not parse package.json."
+        assert std.text.join(data.warnings, "|") == "Could not parse package.json."
     }
 }

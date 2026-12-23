@@ -177,6 +177,7 @@ priv fn location_of(path: str) -> str {
     std.text.from_utf8_lossy(s[0..end])
 }
 
+@derive(Copy)
 priv struct Shape {
     segments: u64,
     ignored: bool,
@@ -368,6 +369,7 @@ priv fn walk_files(options: Options, files: Vec<str>, mut state: Collector) -> W
 
 // --- Manifests -----------------------------------------------------------------------------
 
+@derive(Copy)
 priv struct NotRegular {}
 
 priv fn read_within_budget(path: str, rel: str, mut state: Collector) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, NotRegular } {

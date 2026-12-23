@@ -3,6 +3,7 @@
 namespace context.lib
 
 /// The text isn't what was asked for.
+@derive(Copy)
 pub struct BadJson {}
 
 /// Past the whitespace JSON allows.

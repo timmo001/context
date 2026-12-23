@@ -114,6 +114,7 @@ priv fn setup_call(s: [u8]) -> Option<u64> {
     }
 }
 
+@derive(Copy)
 priv struct Assignment {
     at: u64,
     open: u64,

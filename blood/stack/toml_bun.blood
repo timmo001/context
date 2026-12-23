@@ -3,6 +3,7 @@
 /// levels of nesting, Bun a few thousand.
 namespace context.stack
 
+@derive(Copy)
 pub struct BadToml {}
 
 priv const LEAP_SECOND: str = "a leap second must end a UTC month"
