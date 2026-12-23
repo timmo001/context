@@ -1,0 +1,380 @@
+/// The dates `context git` reads and writes, as JavaScript's `Date` does: `Date.parse` for the
+/// forms a `--since` value or a commit date can take, `toISOString`, and local civil time.
+namespace context.lib
+
+priv const DAY_MS: i64 = 86_400_000
+priv const MAX_DATE_MS: i64 = 8_640_000_000_000_000
+/// How far `std.time.Timestamp` reaches, in milliseconds.
+priv const MAX_ZONE_MS: i64 = 9_200_000_000_000
+
+/// A moment's calendar fields in one zone.
+@derive(Copy)
+pub struct Civil {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+    pub hour: i64,
+    pub minute: i64,
+    pub second: i64,
+    pub milli: i64,
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b < 0 { q - 1 } else { q }
+}
+
+priv fn civil_days(year: i64, month: i64, day: i64) -> i64 {
+    // Howard Hinnant's `days_from_civil`, so years past `std.time.Date`'s own checks still work.
+    let y = if month <= 2 { year - 1 } else { year }
+    let era = floor_div(y, 400)
+    let yoe = y - era * 400
+    let mp = if month > 2 { month - 3 } else { month + 9 }
+    let doy = (153 * mp + 2) / 5 + day - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    era * 146_097 + doe - 719_468
+}
+
+/// The UTC calendar fields of `ms`.
+pub fn utc_civil(ms: i64) -> Civil {
+    let days = floor_div(ms, DAY_MS)
+    let rest = ms - days * DAY_MS
+    let z = days + 719_468
+    let era = floor_div(z, 146_097)
+    let doe = z - era * 146_097
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let day = doy - (153 * mp + 2) / 5 + 1
+    let month = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 }
+    Civil {
+        year,
+        month,
+        day,
+        hour: rest / 3_600_000,
+        minute: rest / 60_000 % 60,
+        second: rest / 1000 % 60,
+        milli: rest % 1000,
+    }
+}
+
+/// How far the local zone is ahead of UTC at `ms`, in milliseconds. UTC when the zone can't say.
+priv fn zone_offset(ms: i64) -> i64 needs { std.sys.Clock } {
+    let secs = floor_div(if ms > MAX_ZONE_MS { MAX_ZONE_MS } else if ms < -MAX_ZONE_MS { -MAX_ZONE_MS } else { ms }, 1000)
+    try {
+        let d = std.time.local(std.time.Timestamp { ns: secs * 1_000_000_000 })?
+        let days = civil_days(d.date.year.to_i64(), d.date.month.to_i64(), d.date.day.to_i64())
+        let local = days * 86_400 + d.time.hour.to_i64() * 3600 + d.time.minute.to_i64() * 60 + d.time.second.to_i64()
+        (local - secs) * 1000
+    } catch {
+        std.sys.IoError { .. } => 0,
+    }
+}
+
+/// The local calendar fields of `ms`.
+pub fn local_civil(ms: i64) -> Civil needs { std.sys.Clock } {
+    utc_civil(ms + zone_offset(ms))
+}
+
+/// The moment a local time names. A time the clocks skip or repeat takes the offset from before
+/// the change, as JavaScript does.
+priv fn from_local(local_ms: i64) -> i64 needs { std.sys.Clock } {
+    let before = zone_offset(local_ms - DAY_MS)
+    let first = local_ms - before
+    if zone_offset(first) == before { return first }
+    let after = zone_offset(local_ms + DAY_MS)
+    let second = local_ms - after
+    if zone_offset(second) == after { second } else { first }
+}
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// Up to `max` digits at `at`: their value and count.
+priv fn number(s: [u8], at: u64, max: u64) -> (i64, u64) {
+    loop (i: u64 = 0, value: i64 = 0) {
+        if i >= max || at + i >= s.len() || !is_digit(s[at + i]) { break (value, i) }
+        continue(i + 1, value * 10 + (s[at + i] - '0').to_i64())
+    }
+}
+
+priv fn byte_at(s: [u8], at: u64) -> u8 {
+    if at < s.len() { s[at] } else { 0 }
+}
+
+/// Past whitespace and parenthesised comments.
+priv fn skip_blank(s: [u8], at: u64) -> u64 {
+    loop (i: u64 = at, depth: u64 = 0) {
+        if i >= s.len() { break i }
+        if s[i] == '(' { continue(i + 1, depth + 1) }
+        if depth > 0 { continue(i + 1, if s[i] == ')' { depth - 1 } else { depth }) }
+        let space = space_len(s, i)
+        if space == 0 { break i }
+        continue(i + space, 0)
+    }
+}
+
+/// Whether `word` (lower case) is at `at` in any case.
+priv fn word_at(s: [u8], at: u64, word: str) -> bool {
+    if at + word.len() > s.len() { return false }
+    for i in 0..word.len() {
+        if (s[at + i] | 0x20) != word.byte(i) { return false }
+    }
+    true
+}
+
+/// A time of day in milliseconds, and where it ends.
+@derive(Copy)
+struct Clock {
+    ms: i64,
+    hour: i64,
+    end: u64,
+}
+
+/// `H:MM[:SS[.fff]]` at `at`; `strict` wants two-digit hours, as the ISO form does.
+priv fn clock_at(s: [u8], at: u64, strict: bool) -> Option<Clock> {
+    let (hour, hours) = number(s, at, 2)
+    if hours == 0 || (strict && hours != 2) || byte_at(s, at + hours) != ':' { return .None }
+    let (minute, minutes) = number(s, at + hours + 1, 2)
+    if minutes != 2 || minute > 59 || hour > 24 { return .None }
+    let after_minute = at + hours + 3
+    let (second, end): (i64, u64) = if byte_at(s, after_minute) == ':' {
+        let (found, seconds) = number(s, after_minute + 1, 2)
+        if seconds != 2 || found > 59 { return .None }
+        (found, after_minute + 3)
+    } else {
+        (0, after_minute)
+    }
+    let (milli, end): (i64, u64) = if end > after_minute && byte_at(s, end) == '.' {
+        let (first, digits) = number(s, end + 1, 3)
+        if digits == 0 { return .None }
+        let past = loop (i: u64 = end + 1 + digits) {
+            if i >= s.len() || !is_digit(s[i]) { break i }
+            continue(i + 1)
+        }
+        (first * if digits == 1 { 100 } else if digits == 2 { 10 } else { 1 }, past)
+    } else {
+        (0, end)
+    }
+    if hour == 24 && (minute > 0 || second > 0 || milli > 0) { return .None }
+    .Some(Clock { ms: hour * 3_600_000 + minute * 60_000 + second * 1000 + milli, hour, end })
+}
+
+/// A zone offset in milliseconds, and where it ends.
+@derive(Copy)
+struct Offset {
+    ms: i64,
+    end: u64,
+}
+
+/// `+H`, `+HH`, `+HMM`, `+HHMM` or `+HH:MM` at `at`.
+priv fn offset_at(s: [u8], at: u64) -> Option<Offset> {
+    let sign: i64 = if byte_at(s, at) == '+' { 1 } else if byte_at(s, at) == '-' { -1 } else { return .None }
+    let (value, digits) = number(s, at + 1, 4)
+    if digits == 0 { return .None }
+    let (hours, minutes, end): (i64, i64, u64) = if digits <= 2 && byte_at(s, at + 1 + digits) == ':' {
+        let (found, count) = number(s, at + 2 + digits, 2)
+        if count != 2 { return .None }
+        (value, found, at + 4 + digits)
+    } else if digits <= 2 {
+        (value, 0, at + 1 + digits)
+    } else {
+        (value / 100, value % 100, at + 1 + digits)
+    }
+    if hours > 24 || minutes > 59 { return .None }
+    .Some(Offset { ms: sign * (hours * 3_600_000 + minutes * 60_000), end })
+}
+
+priv fn month_of(s: [u8], at: u64) -> i64 {
+    let names: [str; 12] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    for i in 0..12 {
+        if word_at(s, at, names[i]) { return i.to_i64() + 1 }
+    }
+    0
+}
+
+priv fn valid_calendar(year: i64, month: i64, day: i64) -> bool {
+    if month < 1 || month > 12 || day < 1 { return false }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let days: i64 = if month == 2 {
+        if leap { 29 } else { 28 }
+    } else if month == 4 || month == 6 || month == 9 || month == 11 {
+        30
+    } else {
+        31
+    }
+    day <= days
+}
+
+/// What follows the date in the looser forms: a time, `am`/`pm` and a zone, each optional.
+priv fn parse_tail(s: [u8], from: u64, midnight: i64) -> Option<i64> needs { std.sys.Clock } {
+    let at = skip_blank(s, from)
+    let at = if byte_at(s, at) == ',' { skip_blank(s, at + 1) } else { at }
+    let (time, timed, at): (i64, bool, u64) = if is_digit(byte_at(s, at)) {
+        let .Some(clock) = clock_at(s, at, false) else { return .None }
+        let next = skip_blank(s, clock.end)
+        let pm = word_at(s, next, "pm")
+        if pm || word_at(s, next, "am") {
+            if clock.hour > 12 { return .None }
+            let base = clock.ms - if clock.hour == 12 { 43_200_000 } else { 0 }
+            (base + if pm { 43_200_000 } else { 0 }, true, skip_blank(s, next + 2))
+        } else {
+            (clock.ms, true, next)
+        }
+    } else {
+        (0, false, at)
+    }
+    let named = word_at(s, at, "gmt") || word_at(s, at, "utc")
+    let after_name = if named { at + 3 } else if word_at(s, at, "ut") { at + 2 } else if word_at(s, at, "z") { at + 1 } else { at }
+    let (offset, zoned, end): (i64, bool, u64) = if after_name > at {
+        if offset_at(s, after_name) is .Some(found) {
+            (found.ms, true, found.end)
+        } else {
+            (0, true, after_name)
+        }
+    } else if timed && offset_at(s, at) is .Some(found) {
+        (found.ms, true, found.end)
+    } else {
+        let zones: [str; 8] = ["est", "edt", "cst", "cdt", "mst", "mdt", "pst", "pdt"]
+        let hours: [i64; 8] = [-5, -4, -6, -5, -7, -6, -8, -7]
+        loop (i: u64 = 0) {
+            if i >= 8 { break (0, false, at) }
+            if word_at(s, at, zones[i]) { break (hours[i] * 3_600_000, true, at + 3) }
+            continue(i + 1)
+        }
+    }
+    if skip_blank(s, end) < s.len() { return .None }
+    let local = midnight + time
+    .Some(if zoned { local - offset } else { from_local(local) })
+}
+
+/// `YYYY-MM-DD` and what follows: UTC for a date alone, local for a time with no zone.
+priv fn parse_iso(s: [u8]) -> Option<i64> needs { std.sys.Clock } {
+    let signed = byte_at(s, 0) == '+' || byte_at(s, 0) == '-'
+    let start = if signed { 1u64 } else { 0 }
+    let (year, digits) = number(s, start, 6)
+    if digits < 4 || byte_at(s, start + digits) != '-' { return .None }
+    let (month, months) = number(s, start + digits + 1, 2)
+    if months != 2 || byte_at(s, start + digits + 3) != '-' { return .None }
+    let (day, days) = number(s, start + digits + 4, 2)
+    let end = start + digits + 6
+    if days != 2 { return .None }
+    let year = if byte_at(s, 0) == '-' { -year } else { year }
+    if !valid_calendar(year, month, day) { return .None }
+    let midnight = civil_days(year, month, day) * DAY_MS
+    let es5 = if signed { digits == 6 } else { digits == 4 }
+    if end == s.len() { return .Some(if es5 { midnight } else { from_local(midnight) }) }
+
+    if s[end] != 'T' {
+        if space_len(s, end) == 0 { return .None }
+        return parse_tail(s, end, midnight)
+    }
+    if !es5 { return .None }
+    let .Some(clock) = clock_at(s, end + 1, true) else { return .None }
+    let at = clock.end
+    let local = midnight + clock.ms
+    if at == s.len() { return .Some(from_local(local)) }
+    if s[at] == 'Z' || s[at] == 'z' {
+        return if at + 1 == s.len() { .Some(local) } else { .None }
+    }
+    let .Some(offset) = offset_at(s, at) else { return .None }
+    // `+HH` alone and a one-digit hour aren't ISO offsets.
+    if offset.end != s.len() || offset.end - at < 5 { return .None }
+    .Some(local - offset.ms)
+}
+
+/// Past the whitespace and hyphens between the parts of a date.
+priv fn past_gap(s: [u8], at: u64) -> u64 {
+    loop (i: u64 = at) {
+        if i >= s.len() { break i }
+        if s[i] == '-' { continue(i + 1) }
+        let space = space_len(s, i)
+        if space == 0 { break i }
+        continue(i + space)
+    }
+}
+
+/// `[Sun, ]29 Mar 2026 …`, as RFC 2822 writes it.
+priv fn parse_rfc(s: [u8]) -> Option<i64> needs { std.sys.Clock } {
+    let letters = loop (i: u64 = 0) {
+        if i >= s.len() || !is_letter(s[i]) { break i }
+        continue(i + 1)
+    }
+    let start = if letters > 0 && byte_at(s, letters) == ',' { skip_space(s, letters + 1) } else { 0 }
+    let (day, days) = number(s, start, 2)
+    if days == 0 { return .None }
+    let month_at = past_gap(s, start + days)
+    if month_at == start + days { return .None }
+    let month = month_of(s, month_at)
+    let year_at = past_gap(s, month_at + 3)
+    if month == 0 || year_at == month_at + 3 { return .None }
+    let (written, digits) = number(s, year_at, 4)
+    let end = year_at + digits
+    if digits < 2 || (end < s.len() && space_len(s, end) == 0) { return .None }
+    let checked = if digits == 2 { written + if written <= 49 { 2000 } else { 1900 } } else { written }
+    if !valid_calendar(checked, month, day) { return .None }
+    let year = if written < 100 { written + if written < 50 { 2000 } else { 1900 } } else { written }
+    parse_tail(s, end, civil_days(year, month, day) * DAY_MS)
+}
+
+/// `Date.parse` for ISO 8601 and RFC 2822 dates, in milliseconds since 1970. `.None` for
+/// anything else, or for a date the calendar doesn't have.
+pub fn parse_date(s: [u8]) -> Option<i64> needs { std.sys.Clock } {
+    let found: Option<i64> = if parse_iso(s) is .Some(ms) { .Some(ms) } else { parse_rfc(s) }
+    let .Some(ms) = found else { return .None }
+    if ms > MAX_DATE_MS || ms < -MAX_DATE_MS { .None } else { .Some(ms) }
+}
+
+priv fn push_padded(mut out: str, value: i64, width: u64) {
+    let digits = std.text.show(value)
+    for _ in digits.len()..width { out.push("0") }
+    out.push(digits)
+}
+
+/// `toISOString`.
+pub fn iso_string(ms: i64) -> str {
+    let c = utc_civil(ms)
+    let out: str = ""
+    if c.year >= 0 && c.year <= 9999 {
+        push_padded(mut out, c.year, 4)
+    } else {
+        out.push(if c.year < 0 { "-" } else { "+" })
+        push_padded(mut out, if c.year < 0 { -c.year } else { c.year }, 6)
+    }
+    out.push("-")
+    push_padded(mut out, c.month, 2)
+    out.push("-")
+    push_padded(mut out, c.day, 2)
+    out.push("T")
+    push_padded(mut out, c.hour, 2)
+    out.push(":")
+    push_padded(mut out, c.minute, 2)
+    out.push(":")
+    push_padded(mut out, c.second, 2)
+    out.push(".")
+    push_padded(mut out, c.milli, 3)
+    out.push("Z")
+    out
+}
+
+/// A local `YYYY-MM-DD HH:mm` label.
+pub fn local_label(ms: i64) -> str needs { std.sys.Clock } {
+    let c = local_civil(ms)
+    let out = std.text.show(c.year)
+    out.push("-")
+    push_padded(mut out, c.month, 2)
+    out.push("-")
+    push_padded(mut out, c.day, 2)
+    out.push(" ")
+    push_padded(mut out, c.hour, 2)
+    out.push(":")
+    push_padded(mut out, c.minute, 2)
+    out
+}
+
+/// Whether `ms` is inside the range a JavaScript date holds.
+pub fn is_date_ms(ms: i64) -> bool { ms <= MAX_DATE_MS && ms >= -MAX_DATE_MS }
+
+pub fn now_ms() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }

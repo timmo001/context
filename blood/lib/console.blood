@@ -1,0 +1,17 @@
+/// `console.error`, which Bun paints red on a terminal.
+namespace context.lib
+
+priv fn paints_errors() -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var("FORCE_COLOR") is .Some(forced) {
+        if forced != "0" && forced != "false" { return true }
+    }
+    no_color() == false && std.sys.Stdio.is_tty(2)
+}
+
+pub fn print_error(message: str) needs { std.sys.Env, std.sys.Stdio } {
+    if paints_errors() {
+        std.sys.Stdio.eprintln("\u{1b}[0m\u{1b}[31m$message\u{1b}[0m")
+    } else {
+        std.sys.Stdio.eprintln(message)
+    }
+}

@@ -1,0 +1,11 @@
+/// The pull request for the current branch. Mirrors `pullRequest.ts`.
+namespace context.git
+
+pub struct PullResult {
+    pub data: Option<PullRequest>,
+    pub warnings: Vec<str>,
+}
+
+pub fn collect_pull_request(runner: Runner, options: Options, repository: str, branch: str) -> PullResult {
+    PullResult { data: .None, warnings: Vec.new() }
+}

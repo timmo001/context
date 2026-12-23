@@ -137,13 +137,20 @@ pub fn push_unicode_escape(mut out: std.bytes.Bytes, value: u32) {
 }
 
 /// Escapes terminal and bidirectional control characters in untrusted text.
-pub fn escape_controls(s: [u8]) -> std.bytes.Bytes {
+pub fn escape_controls(s: [u8]) -> std.bytes.Bytes { escape(s, false) }
+
+/// `escape_controls` for text of several lines: newlines stay.
+pub fn escape_multiline(s: [u8]) -> std.bytes.Bytes { escape(s, true) }
+
+priv fn escape(s: [u8], keep_newlines: bool) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.with_capacity(s.len())
     loop (i: u64 = 0) {
         if i >= s.len() { break }
         let b = s[i]
         if b < 0x20 || b == 0x7F {
-            if b == '\n' {
+            if b == '\n' && keep_newlines {
+                out.push_byte(b)
+            } else if b == '\n' {
                 out.push_str("\\n")
             } else if b == '\r' {
                 out.push_str("\\r")

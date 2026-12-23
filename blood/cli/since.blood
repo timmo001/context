@@ -1,0 +1,145 @@
+/// The `--since` value, as `since.ts` reads it: an epoch timestamp, a relative duration such as
+/// `2d` or `2 days ago`, or an ISO or RFC date.
+namespace context.cli
+
+priv fn unit_name(unit: str) -> str {
+    if unit == "s" || unit == "sec" || unit == "secs" { return "seconds" }
+    if unit == "m" || unit == "min" || unit == "mins" { return "minutes" }
+    if unit == "h" || unit == "hr" || unit == "hrs" { return "hours" }
+    if unit == "d" { return "days" }
+    if unit == "w" { return "weeks" }
+    if unit == "ms" { return "millis" }
+    if unit == "us" { return "micros" }
+    if unit == "ns" { return "nanos" }
+    unit.clone()
+}
+
+/// The milliseconds in one of `unit`, singular or plural.
+priv fn unit_ms(unit: str) -> Option<f64> {
+    let name = if unit.ends_with("s") { unit[0..unit.len() - 1].clone() } else { unit.clone() }
+    if name == "nano" { return .Some(0.000001) }
+    if name == "micro" { return .Some(0.001) }
+    if name == "milli" { return .Some(1.0) }
+    if name == "second" { return .Some(1000.0) }
+    if name == "minute" { return .Some(60000.0) }
+    if name == "hour" { return .Some(3600000.0) }
+    if name == "day" { return .Some(86400000.0) }
+    if name == "week" { return .Some(604800000.0) }
+    .None
+}
+
+priv fn is_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+
+/// Where the run of letters that ends at `end` starts.
+priv fn letters_start(s: [u8], end: u64) -> u64 {
+    loop (i: u64 = end) {
+        if i == 0 || !is_lower(s[i - 1]) { break i }
+        continue(i - 1)
+    }
+}
+
+/// Where the whitespace that ends at `end` starts.
+priv fn space_start(s: [u8], end: u64) -> u64 {
+    let start = loop (i: u64 = 0, run: u64 = 0) {
+        if i >= end { break run }
+        let space = context.lib.space_len(s, i)
+        if space == 0 { continue(i + 1, i + 1) }
+        continue(i + space, run)
+    }
+    start
+}
+
+/// The value with its last unit (and any `ago`) written as `DurationFromString` names it.
+priv fn spelled(value: str) -> str {
+    let s: [u8] = value
+    let n = s.len()
+    let end = if value.ends_with("ago") && space_start(s, n - 3) < n - 3 {
+        let before = space_start(s, n - 3)
+        if before > 0 && is_lower(s[before - 1]) { before } else { n }
+    } else {
+        n
+    }
+    let start = letters_start(s, end)
+    if start == end { return value.clone() }
+    let out: str = value[0..space_start(s, start)].clone()
+    out.push(" ")
+    let unit = unit_name(value[start..end].clone())
+    out.push(unit)
+    out
+}
+
+priv fn past_digits(s: [u8], from: u64) -> u64 {
+    loop (i: u64 = from) {
+        if i >= s.len() || s[i] < '0' || s[i] > '9' { break i }
+        continue(i + 1)
+    }
+}
+
+/// `<number> <unit>` in milliseconds.
+priv fn duration_ms(value: str) -> Option<f64> {
+    let s: [u8] = value
+    let first = if value.starts_with("-") { 1u64 } else { 0 }
+    let whole = past_digits(s, first)
+    if whole == first { return .None }
+    let end = if whole + 1 < s.len() && s[whole] == '.' && past_digits(s, whole + 1) > whole + 1 { past_digits(s, whole + 1) } else { whole }
+    let unit_at = context.lib.skip_space(s, end)
+    if unit_at == end { return .None }
+    let .Some(factor) = unit_ms(value[unit_at..value.len()].clone()) else { return .None }
+    try {
+        .Some(std.num.parse_f64(value[0..end])? * factor)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Milliseconds since 1970 for a trimmed value.
+priv fn since_ms(value: str, now: i64) -> Option<i64> needs { std.sys.Clock } {
+    let s: [u8] = value
+    let numeric = loop (i: u64 = 0) {
+        if i >= s.len() { break true }
+        if s[i] < '0' || s[i] > '9' { break false }
+        continue(i + 1)
+    }
+    if numeric {
+        let zeros = loop (i: u64 = 0) {
+            if i + 1 >= s.len() || s[i] != '0' { break i }
+            continue(i + 1)
+        }
+        if s.len() - zeros > 17 { return .None }
+        let epoch = loop (i: u64 = zeros, total: i64 = 0) {
+            if i >= s.len() { break total }
+            continue(i + 1, total * 10 + (s[i] - '0').to_i64())
+        }
+        return .Some(if epoch < 10_000_000_000 { epoch * 1000 } else { epoch })
+    }
+
+    if duration_ms(spelled(context.lib.lower(value))) is .Some(length) {
+        let then = now.to_f64() - length
+        if then > 8640000000000000.0 || then < -8640000000000000.0 { return .None }
+        return .Some(then.to_i64())
+    }
+
+    context.lib.parse_date(s)
+}
+
+pub struct InvalidSince {
+    pub message: str,
+}
+
+/// The ISO time `value` names.
+pub fn parse_since(value: str) -> str needs { std.sys.Clock } fails { InvalidSince } {
+    parse_since_at(value, context.lib.now_ms())?
+}
+
+/// `parse_since` with relative durations counted back from `now`.
+pub fn parse_since_at(value: str, now: i64) -> str needs { std.sys.Clock } fails { InvalidSince } {
+    let trimmed = context.lib.trim(value)
+    let found: Option<i64> = if trimmed.is_empty() {
+        .None
+    } else {
+        since_ms(context.lib.decode_utf8(trimmed), now)
+    }
+    let .Some(ms) = found else { fail InvalidSince { message: "Unknown --since value: $value (expected an ISO/RFC date, epoch timestamp, or relative duration like 2d / 2 days ago)" } }
+    if !context.lib.is_date_ms(ms) { fail InvalidSince { message: "Unknown --since value: $value (expected an ISO/RFC date, epoch timestamp, or relative duration like 2d / 2 days ago)" } }
+    context.lib.iso_string(ms)
+}

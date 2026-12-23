@@ -1,0 +1,182 @@
+/// Remote names and URLs. Mirrors `remotes.ts` and `sanitiseRemoteUrl` in `build.ts`.
+namespace context.git
+
+pub struct Remotes {
+    /// `upstream`, else `origin`, else the first.
+    pub remote: Option<str>,
+    pub remotes: Vec<str>,
+}
+
+pub fn resolve_default_remote(output: str) -> Remotes {
+    let remotes: Vec<str> = Vec.new()
+    for line in output.split("\n") {
+        let name = context.lib.trim(line)
+        if !name.is_empty() { remotes.push(context.lib.decode_utf8(name)) }
+    }
+    let remote: Option<str> = if remotes.contains("upstream") {
+        .Some("upstream")
+    } else if remotes.contains("origin") {
+        .Some("origin")
+    } else if remotes.is_empty() {
+        .None
+    } else {
+        .Some(remotes[0].clone())
+    }
+    Remotes { remote, remotes }
+}
+
+/// `git symbolic-ref refs/remotes/<remote>/HEAD` output.
+pub fn parse_default_branch(ref_name: str, remote: str) -> Option<str> {
+    let prefix = "refs/remotes/$remote/"
+    if !ref_name.starts_with(prefix) || ref_name.len() == prefix.len() { return .None }
+    .Some(ref_name[prefix.len()..ref_name.len()].clone())
+}
+
+/// The index of the last `@` in `s[from..end]`, else `end`.
+priv fn last_at(s: [u8], from: u64, end: u64) -> u64 {
+    loop (i: u64 = end) {
+        if i <= from { break end }
+        if s[i - 1] == '@' { break i - 1 }
+        continue(i - 1)
+    }
+}
+
+priv fn first_of(s: [u8], from: u64, end: u64, a: u8, b: u8, c: u8) -> u64 {
+    loop (i: u64 = from) {
+        if i >= end || s[i] == a || s[i] == b || s[i] == c { break i }
+        continue(i + 1)
+    }
+}
+
+/// `url` without `url[from..to]`.
+priv fn cut(url: str, from: u64, to: u64) -> str {
+    let out: str = url[0..from].clone()
+    out.push(url[to..url.len()])
+    out
+}
+
+/// An HTTP URL as `new URL` writes it, without its user name and password.
+priv fn parsed_without_userinfo(url: str) -> Option<str> {
+    try {
+        let parsed = std.url.parse(url)?
+        let href: str = parsed.text.clone()
+        if parsed.userinfo.is_empty() { return .Some(href) }
+        let start = parsed.scheme.len() + 3
+        .Some(cut(href, start, start + parsed.userinfo.len() + 1))
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// A URL with its credentials taken out: all of the user info for HTTP, only a password
+/// elsewhere, since `ssh://git@host` needs its user.
+pub fn sanitise_remote_url(url: str) -> str {
+    let s: [u8] = url
+    let n = s.len()
+    let head = context.lib.lower(url[0..url.floor_char_boundary(if n < 8 { n } else { 8 })].clone())
+    let web = head.starts_with("http:") || head.starts_with("https:")
+
+    if web && (head.starts_with("http://") || head.starts_with("https://") || url.contains("@")) {
+        if parsed_without_userinfo(url) is .Some(clean) { return clean }
+        // Unparseable: drop everything up to the last `@`, which may follow a `/` in a password.
+        let at = last_at(s, 0, n)
+        if at == n { return url.clone() }
+        let start = loop (i: u64 = if head.starts_with("https:") { 6u64 } else { 5 }) {
+            if i >= at || (s[i] != '/' && s[i] != '\\') { break i }
+            continue(i + 1)
+        }
+        return cut(url, start, at + 1)
+    }
+
+    let scheme_end = loop (i: u64 = 0) {
+        if i + 3 > n { break n }
+        if s[i] == ':' && s[i + 1] == '/' && s[i + 2] == '/' { break i }
+        continue(i + 1)
+    }
+    if scheme_end == n {
+        // `user:password@host/path`, a URL with its scheme left off.
+        let slash = std.bytes.find_byte(s, 0, n, '/')
+        let at = last_at(s, 0, slash)
+        if at == slash || std.bytes.find_byte(s, 0, at, ':') >= at { return url.clone() }
+        return cut(url, 0, at + 1)
+    }
+
+    let start = scheme_end + 3
+    let end = first_of(s, start, n, '/', '?', '#')
+    let at = last_at(s, start, end)
+    if at < end {
+        if context.lib.lower(url[0..scheme_end].clone()).contains("http") { return cut(url, start, at + 1) }
+        let colon = std.bytes.find_byte(s, start, at, ':')
+        return if colon < at { cut(url, colon, at) } else { url.clone() }
+    }
+    // A password holding `/`, `?` or `#` leaves `user:pa` looking like a host and port.
+    let colon = std.bytes.find_byte(s, start, end, ':')
+    if colon >= end || s[start] == '[' { return url.clone() }
+    let port = loop (i: u64 = colon + 1) {
+        if i >= end { break true }
+        if s[i] < '0' || s[i] > '9' { break false }
+        continue(i + 1)
+    }
+    if port { return url.clone() }
+    let later = last_at(s, end, n)
+    if later == n { url.clone() } else { cut(url, start, later + 1) }
+}
+
+struct Location {
+    host: str,
+    path: str,
+}
+
+/// `[user@]host:path`, git's scp form.
+priv fn scp_from(url: str, from: u64) -> Option<Location> {
+    let s: [u8] = url
+    let n = s.len()
+    let colon = loop (i: u64 = from) {
+        if i >= n || s[i] == ':' || s[i] == '/' { break i }
+        continue(i + 1)
+    }
+    if colon == from || colon + 1 >= n || s[colon] != ':' || s[colon + 1] == '/' { return .None }
+    if context.lib.has_terminator(s, colon + 1) { return .None }
+    .Some(Location { host: url[from..colon].clone(), path: url[colon + 1..n].clone() })
+}
+
+priv fn location(url: str) -> Option<Location> {
+    let s: [u8] = url
+    let user = loop (i: u64 = 0) {
+        if i >= s.len() || s[i] == '@' || s[i] == '/' { break i }
+        continue(i + 1)
+    }
+    if user > 0 && user < s.len() && s[user] == '@' {
+        if scp_from(url, user + 1) is .Some(found) { return .Some(move found) }
+    }
+    if scp_from(url, 0) is .Some(found) { return .Some(move found) }
+    try {
+        let parsed = std.url.parse(url)?
+        .Some(Location { host: parsed.host.clone(), path: parsed.path.clone() })
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// `[HOST/]OWNER/REPO` for a remote URL, the host left out for github.com.
+pub fn parse_remote_repository(url: str) -> Option<str> {
+    let .Some(found) = location(url) else { return .None }
+    let path = if found.path.ends_with(".git/") {
+        found.path[0..found.path.len() - 5].clone()
+    } else if found.path.ends_with(".git") {
+        found.path[0..found.path.len() - 4].clone()
+    } else {
+        found.path.clone()
+    }
+    let parts: Vec<str> = Vec.new()
+    for part in path.split("/") {
+        if part.is_empty() { continue }
+        parts.push(part.clone())
+        if parts.len() == 2 { break }
+    }
+    if parts.len() != 2 || found.host.is_empty() { return .None }
+    let owner = parts[0].clone()
+    let name = parts[1].clone()
+    let host = found.host.clone()
+    .Some(if host == "github.com" { "$owner/$name" } else { "$host/$owner/$name" })
+}

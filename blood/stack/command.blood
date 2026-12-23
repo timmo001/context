@@ -7,9 +7,9 @@ priv const DEFAULT_COMMAND_TIMEOUT_MS: u64 = 30_000
 
 pub fn stack_command_spec() -> context.cli.CommandSpec {
     let options: Vec<context.cli.OptionSpec> = Vec.new()
-    options.push(context.cli.OptionSpec { name: "--json", short: .None, takes_value: false })
-    options.push(context.cli.OptionSpec { name: "--plain", short: .None, takes_value: false })
-    options.push(context.cli.OptionSpec { name: "--help", short: .Some("-h"), takes_value: false })
+    options.push(context.cli.OptionSpec { name: "--json", short: .None, value: .Flag })
+    options.push(context.cli.OptionSpec { name: "--plain", short: .None, value: .Flag })
+    options.push(context.cli.OptionSpec { name: "--help", short: .Some("-h"), value: .Flag })
     context.cli.CommandSpec { name: "stack", options, max_positionals: 1 }
 }
 

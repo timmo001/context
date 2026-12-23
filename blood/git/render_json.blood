@@ -1,0 +1,435 @@
+/// The payload `context git --json` prints. Mirrors `renderJson.ts`. Limits count UTF-16 units,
+/// as JavaScript's string length does.
+namespace context.git
+
+priv const METADATA_LIMIT: u64 = 4000
+priv const REMOTE_LIMIT: u64 = 512
+priv const REMOTE_URL_LIMIT: u64 = 4000
+priv const STATUS_LIMIT: u64 = 12000
+priv const COMMITS_LIMIT: u64 = 30000
+priv const NAME_STATUS_LIMIT: u64 = 30000
+priv const DIFF_STAT_LIMIT: u64 = 20000
+priv const CHECKS_LIMIT: u64 = 40000
+priv const WARNING_LIMIT: u64 = 2000
+priv const WARNINGS_LIMIT: u64 = 10000
+priv const OUTPUT_LIMIT: u64 = 1_048_576
+priv const REMOTES_LIMIT: u64 = 50
+priv const REMOTE_DETAILS_LIMIT: u64 = 10
+
+/// `text.length` for WTF-8.
+pub fn utf16_len(text: [u8]) -> u64 {
+    loop (i: u64 = 0, units: u64 = 0) {
+        if i >= text.len() { break units }
+        let b = text[i]
+        continue(i + 1, units + if (b & 0xC0) == 0x80 { 0 } else if b >= 0xF0 { 2 } else { 1 })
+    }
+}
+
+/// `text.slice(0, max)`: a cut inside a surrogate pair leaves the high surrogate.
+pub fn utf16_prefix(text: [u8], max: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    loop (i: u64 = 0, units: u64 = 0) {
+        if i >= text.len() || units >= max {
+            out.push_bytes(text[0..i])
+            break
+        }
+        let (code, length) = context.lib.code_point(text, i)
+        if code >= 0x10000 && units + 1 == max {
+            out.push_bytes(text[0..i])
+            let high = 0xD800 + ((code - 0x10000) >> 10)
+            out.push_byte((0xE0 | (high >> 12)).to_u8())
+            out.push_byte((0x80 | ((high >> 6) & 0x3F)).to_u8())
+            out.push_byte((0x80 | (high & 0x3F)).to_u8())
+            break
+        }
+        continue(i + length, units + if code >= 0x10000 { 2 } else { 1 })
+    }
+    out
+}
+
+/// Text cut to `max` with a note of what went.
+priv fn limited(text: [u8], max: u64) -> std.bytes.Bytes {
+    let length = utf16_len(text)
+    if length <= max {
+        let out = std.bytes.Bytes.with_capacity(text.len())
+        out.push_bytes(text)
+        return out
+    }
+    let out = utf16_prefix(text, max)
+    out.push_str("\n\n[TRUNCATED ${length - max} CHARS]")
+    out
+}
+
+pub fn limited_with_notice(text: [u8], max: u64, path: str, mut truncations: Vec<Truncation>) -> std.bytes.Bytes {
+    let length = utf16_len(text)
+    if length > max { truncations.push(Truncation { path: path.clone(), unit: "characters", original: length, retained: max }) }
+    limited(text, max)
+}
+
+priv fn push_string(mut out: std.bytes.Bytes, value: [u8]) { context.lib.push_json_string(mut out, value) }
+
+/// `,"key":"value"`.
+priv fn push_field(mut out: std.bytes.Bytes, key: str, value: [u8]) {
+    out.push_str(",\"")
+    out.push_str(key)
+    out.push_str("\":")
+    push_string(mut out, value)
+}
+
+priv fn push_key(mut out: std.bytes.Bytes, key: str) {
+    out.push_str(",\"")
+    out.push_str(key)
+    out.push_str("\":")
+}
+
+priv fn push_limited(mut out: std.bytes.Bytes, key: str, value: [u8], max: u64, path: str, mut truncations: Vec<Truncation>) {
+    let text = limited_with_notice(value, max, path, mut truncations)
+    push_field(mut out, key, text.view_of())
+}
+
+priv fn push_truncations(mut out: std.bytes.Bytes, truncations: Vec<Truncation>) {
+    out.push_str("[")
+    for i in 0..truncations.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("{\"path\":")
+        push_string(mut out, truncations[i].path)
+        out.push_str(",\"unit\":")
+        push_string(mut out, truncations[i].unit)
+        out.push_str(",\"original\":${truncations[i].original},\"retained\":${truncations[i].retained}}")
+    }
+    out.push_str("]")
+}
+
+priv fn metadata_value(value: str, path: str, max: u64, mut truncations: Vec<Truncation>) -> std.bytes.Bytes {
+    let clean = context.lib.escape_controls(value)
+    limited_with_notice(clean.view_of(), max, path, mut truncations)
+}
+
+priv fn push_nullable(mut out: std.bytes.Bytes, key: str, value: Option<str>, path: str, max: u64, mut truncations: Vec<Truncation>) {
+    push_key(mut out, key)
+    if value is .Some(text) {
+        let clean = metadata_value(text, path, max, mut truncations)
+        push_string(mut out, clean.view_of())
+    } else {
+        out.push_str("null")
+    }
+}
+
+priv fn push_count(mut out: std.bytes.Bytes, key: str, value: Option<u64>) {
+    push_key(mut out, key)
+    if value is .Some(n) { out.push_u64(n) } else { out.push_str("null") }
+}
+
+/// The `branchMetadata` object, noting what it cuts.
+priv fn metadata_json(meta: BranchMetadata, mut truncations: Vec<Truncation>) -> std.bytes.Bytes {
+    if meta.remotes.len() > REMOTES_LIMIT {
+        truncations.push(Truncation { path: "branchMetadata.remotes", unit: "items", original: meta.remotes.len(), retained: REMOTES_LIMIT })
+    }
+    if meta.remote_details is .Some(details) {
+        if details.len() > REMOTE_DETAILS_LIMIT {
+            truncations.push(Truncation { path: "branchMetadata.remoteDetails", unit: "items", original: details.len(), retained: REMOTE_DETAILS_LIMIT })
+        }
+    }
+
+    // The values are cut in this order and written in the order the fields were collected.
+    let root = metadata_value(meta.repository_root, "branchMetadata.repositoryRoot", METADATA_LIMIT, mut truncations)
+    let name = metadata_value(meta.repository_name, "branchMetadata.repositoryName", METADATA_LIMIT, mut truncations)
+    let branch = metadata_value(meta.current_branch, "branchMetadata.currentBranch", METADATA_LIMIT, mut truncations)
+    let sha = metadata_value(meta.head_sha, "branchMetadata.headSha", METADATA_LIMIT, mut truncations)
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"currentBranch\":")
+    push_string(mut out, branch.view_of())
+    push_field(mut out, "repositoryRoot", root.view_of())
+    push_field(mut out, "repositoryName", name.view_of())
+    push_field(mut out, "headSha", sha.view_of())
+    push_nullable(mut out, "defaultRemote", meta.default_remote, "branchMetadata.defaultRemote", REMOTE_LIMIT, mut truncations)
+    push_nullable(mut out, "defaultBranch", meta.default_branch, "branchMetadata.defaultBranch", METADATA_LIMIT, mut truncations)
+    push_nullable(mut out, "baseRef", meta.base_ref, "branchMetadata.baseRef", METADATA_LIMIT, mut truncations)
+    let upstream = metadata_value(meta.upstream_ref, "branchMetadata.upstreamRef", METADATA_LIMIT, mut truncations)
+    push_field(mut out, "upstreamRef", upstream.view_of())
+    push_count(mut out, "ahead", meta.ahead)
+    push_count(mut out, "behind", meta.behind)
+    push_key(mut out, "onDefaultBranch")
+    if meta.on_default_branch is .Some(on) { out.push_str(if on { "true" } else { "false" }) } else { out.push_str("null") }
+
+    push_key(mut out, "remotes")
+    out.push_str("[")
+    for i in 0..std.num.min(meta.remotes.len(), REMOTES_LIMIT) {
+        if i > 0 { out.push_str(",") }
+        let remote = metadata_value(meta.remotes[i], "branchMetadata.remotes[$i]", REMOTE_LIMIT, mut truncations)
+        push_string(mut out, remote.view_of())
+    }
+    out.push_str("]")
+
+    if meta.remote_details is .Some(details) {
+        push_key(mut out, "remoteDetails")
+        out.push_str("[")
+        for i in 0..std.num.min(details.len(), REMOTE_DETAILS_LIMIT) {
+            if i > 0 { out.push_str(",") }
+            let path = "branchMetadata.remoteDetails[$i]"
+            let remote = metadata_value(details[i].name, "$path.name", REMOTE_LIMIT, mut truncations)
+            out.push_str("{\"name\":")
+            push_string(mut out, remote.view_of())
+            let fetch_url = metadata_value(details[i].fetch_url, "$path.fetchUrl", REMOTE_URL_LIMIT, mut truncations)
+            push_field(mut out, "fetchUrl", fetch_url.view_of())
+            let push_url = metadata_value(details[i].push_url, "$path.pushUrl", REMOTE_URL_LIMIT, mut truncations)
+            push_field(mut out, "pushUrl", push_url.view_of())
+            out.push_str("}")
+        }
+        out.push_str("]")
+    }
+    out.push_str("}")
+    out
+}
+
+priv fn push_escaped(mut out: std.bytes.Bytes, key: str, value: [u8]) {
+    let clean = context.lib.escape_controls(value)
+    push_field(mut out, key, clean.view_of())
+}
+
+priv fn push_multiline(mut out: std.bytes.Bytes, key: str, value: [u8]) {
+    let clean = safe_multiline(value)
+    push_field(mut out, key, clean.view_of())
+}
+
+priv fn pull_request_json(pr: PullRequest) -> std.bytes.Bytes {
+    let s = pr.summary
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"summary\":{\"number\":")
+    out.push_str(s.number)
+    push_escaped(mut out, "state", s.state.view_of())
+    push_escaped(mut out, "title", s.title.view_of())
+    push_key(mut out, "commentCount")
+    out.push_u64(s.comment_count)
+    push_escaped(mut out, "reviewDecision", s.review_decision.view_of())
+    push_escaped(mut out, "url", s.url.view_of())
+    push_key(mut out, "isDraft")
+    out.push_str(if s.is_draft { "true" } else { "false" })
+    push_escaped(mut out, "mergeStateStatus", s.merge_state_status.view_of())
+    push_escaped(mut out, "headRefName", s.head_ref_name.view_of())
+    push_escaped(mut out, "baseRefName", s.base_ref_name.view_of())
+    out.push_str("}")
+    push_key(mut out, "truncations")
+    push_truncations(mut out, pr.truncations)
+
+    if pr.description is .Some(description) { push_multiline(mut out, "description", description.view_of()) }
+
+    if pr.labels is .Some(labels) {
+        push_key(mut out, "labels")
+        out.push_str("[")
+        for i in 0..labels.len() {
+            if i > 0 { out.push_str(",") }
+            let clean = context.lib.escape_controls(labels[i].view_of())
+            push_string(mut out, clean.view_of())
+        }
+        out.push_str("]")
+    }
+
+    if pr.comments is .Some(comments) {
+        push_key(mut out, "comments")
+        out.push_str("[")
+        for i in 0..comments.len() {
+            if i > 0 { out.push_str(",") }
+            out.push_str("{\"author\":")
+            let author = context.lib.escape_controls(comments[i].author.view_of())
+            push_string(mut out, author.view_of())
+            push_escaped(mut out, "createdAt", comments[i].created_at.view_of())
+            push_multiline(mut out, "body", comments[i].body.view_of())
+            out.push_str("}")
+        }
+        out.push_str("]")
+    }
+
+    if pr.reviews is .Some(reviews) {
+        push_key(mut out, "reviews")
+        out.push_str("[")
+        for i in 0..reviews.len() {
+            if i > 0 { out.push_str(",") }
+            out.push_str("{\"author\":")
+            let author = context.lib.escape_controls(reviews[i].author.view_of())
+            push_string(mut out, author.view_of())
+            push_escaped(mut out, "state", reviews[i].state.view_of())
+            push_escaped(mut out, "submittedAt", reviews[i].submitted_at.view_of())
+            push_multiline(mut out, "body", reviews[i].body.view_of())
+            out.push_str("}")
+        }
+        out.push_str("]")
+    }
+
+    if pr.checks is .Some(checks) {
+        let clean = safe_multiline(checks.view_of())
+        let cut = limited(clean.view_of(), CHECKS_LIMIT)
+        push_field(mut out, "checks", cut.view_of())
+    }
+    out.push_str("}")
+    out
+}
+
+/// The warnings array, within its budget.
+priv fn warnings_json(warnings: Vec<str>, mut truncations: Vec<Truncation>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[")
+    let kept = loop (i: u64 = 0, remaining: u64 = WARNINGS_LIMIT) {
+        if i >= warnings.len() || remaining == 0 { break i }
+        if i > 0 { out.push_str(",") }
+        let clean = context.lib.escape_controls(warnings[i])
+        let value = limited_with_notice(clean.view_of(), std.num.min(remaining, WARNING_LIMIT), "warnings[$i]", mut truncations)
+        push_string(mut out, value.view_of())
+        let length = utf16_len(value.view_of())
+        continue(i + 1, if length > remaining { 0 } else { remaining - length })
+    }
+    if kept < warnings.len() {
+        truncations.push(Truncation { path: "warnings", unit: "items", original: warnings.len(), retained: kept })
+        out.push_str(",\"[TRUNCATED ${warnings.len() - kept} WARNINGS]\"")
+    }
+    out.push_str("]")
+    out
+}
+
+priv fn name_status_text(files: Vec<FileChange>) -> str {
+    let out: str = ""
+    for i in 0..files.len() {
+        if i > 0 { out.push("\n") }
+        out.push(files[i].raw)
+    }
+    out
+}
+
+/// `text.trimEnd()` on a line pushed from `from`.
+priv fn trim_line_end(line: str) -> str {
+    let bytes: [u8] = line
+    let end = loop (i: u64 = 0, last: u64 = 0) {
+        if i >= bytes.len() { break last }
+        let space = context.lib.space_len(bytes, i)
+        if space == 0 { continue(i + 1, i + 1) }
+        continue(i + space, last)
+    }
+    line[0..end].clone()
+}
+
+priv fn recent_commits_text(records: Vec<CommitRecord>) -> str {
+    let out: str = ""
+    for i in 0..records.len() {
+        if i > 0 { out.push("\n") }
+        let marker = if records[i].pushed { "✓" } else { "↑" }
+        let hash = escaped(records[i].short_hash)
+        let age = records[i].relative_time.clone()
+        let subject = escaped(records[i].subject)
+        out.push(trim_line_end("$marker $hash $age $subject"))
+    }
+    out
+}
+
+priv fn work_scope_json(scope: WorkScope, mut truncations: Vec<Truncation>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    match scope {
+        .Collected { base_ref, commits, files, diff_stat } => {
+            out.push_str("{\"state\":\"collected\"")
+            push_escaped(mut out, "baseRef", base_ref)
+            let listed: str = ""
+            for i in 0..commits.len() {
+                if i > 0 { listed.push("\n") }
+                let hash = escaped(commits[i].hash)
+                let subject = escaped(commits[i].subject)
+                listed.push(trim_line_end("$hash $subject"))
+            }
+            push_limited(mut out, "branchCommits", listed, COMMITS_LIMIT, "workScope.branchCommits", mut truncations)
+            push_limited(mut out, "branchFiles", name_status_text(files), NAME_STATUS_LIMIT, "workScope.branchFiles", mut truncations)
+            let stat = safe_multiline(diff_stat)
+            push_limited(mut out, "branchDiffStat", stat.view_of(), DIFF_STAT_LIMIT, "workScope.branchDiffStat", mut truncations)
+        },
+        .NotApplicable => out.push_str("{\"state\":\"not-applicable\",\"reason\":\"default-branch\""),
+        .Unresolved => out.push_str("{\"state\":\"unresolved\",\"reason\":\"Default branch is unresolved.\""),
+    }
+    out.push_str("}")
+    out
+}
+
+priv fn push_head(mut out: std.bytes.Bytes, pull_request: [u8], warnings: std.bytes.Bytes) {
+    out.push_str("{\"inRepo\":true,\"pullRequest\":")
+    out.push_bytes(pull_request)
+    out.push_str(",\"warnings\":")
+    out.push_bytes(warnings.view_of())
+    out.push_str(",\"truncations\":")
+}
+
+/// The payload as `JSON.stringify` writes it, without the final newline.
+pub fn render_json(data: BranchContext) -> std.bytes.Bytes {
+    let truncations: Vec<Truncation> = Vec.new()
+    let out = std.bytes.Bytes.new()
+    if !data.in_repo {
+        out.push_str("{\"inRepo\":false,\"pullRequest\":null,\"warnings\":")
+        out.push_bytes(warnings_json(data.warnings, mut truncations).view_of())
+        out.push_str(",\"truncations\":")
+        push_truncations(mut out, truncations)
+        out.push_str("}")
+        return out
+    }
+
+    let collected = if data.work_scope is .Some(scope) { scope is .Collected { .. } } else { false }
+    let recent: Option<str> = if data.commits is .Some(commits) {
+        if collected || commits.records.is_empty() { .None } else { .Some(recent_commits_text(commits.records)) }
+    } else {
+        .None
+    }
+    let metadata: Option<std.bytes.Bytes> = if data.metadata is .Some(meta) {
+        .Some(metadata_json(meta, mut truncations))
+    } else {
+        .None
+    }
+    let pull_request: std.bytes.Bytes = if data.pull_request is .Some(pr) {
+        pull_request_json(pr)
+    } else {
+        let none = std.bytes.Bytes.new()
+        none.push_str("null")
+        none
+    }
+    let warnings = warnings_json(data.warnings, mut truncations)
+
+    let rest = std.bytes.Bytes.new()
+    if metadata is .Some(written) {
+        push_key(mut rest, "branchMetadata")
+        rest.push_bytes(written.view_of())
+    }
+    if data.status is .Some(status) {
+        let short = limited_with_notice(status.short, STATUS_LIMIT, "status.short", mut truncations)
+        push_key(mut rest, "status")
+        rest.push_str("{\"short\":")
+        push_string(mut rest, short.view_of())
+        push_limited(mut rest, "unstaged", name_status_text(status.unstaged), NAME_STATUS_LIMIT, "status.unstaged", mut truncations)
+        push_limited(mut rest, "staged", name_status_text(status.staged), NAME_STATUS_LIMIT, "status.staged", mut truncations)
+        push_limited(mut rest, "untracked", name_status_text(status.untracked), NAME_STATUS_LIMIT, "status.untracked", mut truncations)
+        rest.push_str("}")
+    }
+    if data.work_scope is .Some(scope) {
+        let written = work_scope_json(scope, mut truncations)
+        push_key(mut rest, "workScope")
+        rest.push_bytes(written.view_of())
+    }
+    if recent is .Some(text) {
+        push_limited(mut rest, "commits", text, COMMITS_LIMIT, "commits", mut truncations)
+    }
+
+    push_head(mut out, pull_request.view_of(), warnings)
+    push_truncations(mut out, truncations)
+    out.push_bytes(rest.view_of())
+    out.push_str("}")
+
+    let length = utf16_len(out.view_of())
+    if length <= OUTPUT_LIMIT { return out }
+
+    let all: Vec<str> = data.warnings.clone()
+    all.push("Branch context payload exceeded $OUTPUT_LIMIT characters; large sections were omitted.")
+    let warnings = warnings_json(all, mut truncations)
+    truncations.push(Truncation { path: "payload", unit: "characters", original: length, retained: OUTPUT_LIMIT })
+    let fallback = std.bytes.Bytes.new()
+    push_head(mut fallback, "null", warnings)
+    push_truncations(mut fallback, truncations)
+    if metadata is .Some(written) {
+        push_key(mut fallback, "branchMetadata")
+        fallback.push_bytes(written.view_of())
+    }
+    fallback.push_str("}")
+    fallback
+}

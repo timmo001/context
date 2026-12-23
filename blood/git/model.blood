@@ -1,0 +1,181 @@
+/// The branch-context snapshot and the options that decide what goes in it. Mirrors `model.ts`.
+namespace context.git
+
+/// Which sections to collect and render.
+pub struct Options {
+    pub branch_metadata: bool,
+    pub remote_details: bool,
+    pub status: bool,
+    pub work_scope: bool,
+    pub pull_request: bool,
+    pub description: bool,
+    pub labels: bool,
+    pub comments: bool,
+    pub reviews: bool,
+    pub checks: bool,
+    pub diff: bool,
+    pub branch_diff: bool,
+    pub since: Option<str>,
+}
+
+/// `context git` with no flags.
+pub fn default_options() -> Options {
+    Options {
+        branch_metadata: true,
+        remote_details: false,
+        status: true,
+        work_scope: true,
+        pull_request: true,
+        description: true,
+        labels: false,
+        comments: false,
+        reviews: false,
+        checks: false,
+        diff: false,
+        branch_diff: false,
+        since: .None,
+    }
+}
+
+/// A changed file: its `--name-status` line and line counts.
+pub struct FileChange {
+    pub raw: str,
+    pub counts_known: bool,
+    /// `.None` for a binary file.
+    pub added: Option<u64>,
+    pub deleted: Option<u64>,
+}
+
+pub struct RemoteDetail {
+    pub name: str,
+    pub fetch_url: str,
+    pub push_url: str,
+}
+
+pub struct BranchMetadata {
+    pub repository_root: str,
+    pub repository_name: str,
+    /// Empty when HEAD is detached.
+    pub current_branch: str,
+    pub head_sha: str,
+    pub default_remote: Option<str>,
+    pub default_branch: Option<str>,
+    pub base_ref: Option<str>,
+    pub upstream_ref: str,
+    pub ahead: Option<u64>,
+    pub behind: Option<u64>,
+    pub on_default_branch: Option<bool>,
+    pub remotes: Vec<str>,
+    pub remote_details: Option<Vec<RemoteDetail>>,
+}
+
+pub struct WorkingTreeStatus {
+    pub unstaged: Vec<FileChange>,
+    pub staged: Vec<FileChange>,
+    pub untracked: Vec<FileChange>,
+    pub short: str,
+}
+
+pub struct BranchCommit {
+    pub hash: str,
+    pub subject: str,
+}
+
+pub enum WorkScope {
+    Collected { base_ref: str, commits: Vec<BranchCommit>, files: Vec<FileChange>, diff_stat: str },
+    /// HEAD is on the default branch.
+    NotApplicable,
+    /// The default branch couldn't be resolved.
+    Unresolved,
+}
+
+pub enum CommitRange {
+    Branch { since_ref: str },
+    Today { total: u64, limit: u64 },
+    Since { since: str },
+    Recent,
+}
+
+pub struct CommitRecord {
+    pub iso_date: str,
+    pub short_hash: str,
+    pub relative_time: str,
+    pub subject: str,
+    pub pushed: bool,
+    pub files: Vec<FileChange>,
+}
+
+pub struct Commits {
+    pub range: CommitRange,
+    pub records: Vec<CommitRecord>,
+}
+
+pub struct BranchDiff {
+    pub ref_name: str,
+    pub merge_base: str,
+    pub diff: str,
+}
+
+pub struct Diffs {
+    pub unstaged: Option<str>,
+    pub staged: Option<str>,
+    pub branch: Option<BranchDiff>,
+}
+
+/// GitHub text is bytes (WTF-8): a JSON escape or a cut can leave a lone surrogate.
+pub struct PullRequestSummary {
+    pub number: str,
+    pub state: Vec<u8>,
+    pub title: Vec<u8>,
+    pub comment_count: u64,
+    pub review_decision: Vec<u8>,
+    pub url: Vec<u8>,
+    pub is_draft: bool,
+    pub merge_state_status: Vec<u8>,
+    pub head_ref_name: Vec<u8>,
+    pub base_ref_name: Vec<u8>,
+}
+
+pub struct PullRequestComment {
+    pub author: Vec<u8>,
+    pub created_at: Vec<u8>,
+    pub body: Vec<u8>,
+}
+
+pub struct PullRequestReview {
+    pub author: Vec<u8>,
+    pub state: Vec<u8>,
+    pub submitted_at: Vec<u8>,
+    pub body: Vec<u8>,
+}
+
+/// A value cut to its output budget.
+pub struct Truncation {
+    pub path: str,
+    /// `characters` or `items`.
+    pub unit: str,
+    pub original: u64,
+    pub retained: u64,
+}
+
+pub struct PullRequest {
+    pub summary: PullRequestSummary,
+    pub description: Option<Vec<u8>>,
+    pub labels: Option<Vec<Vec<u8>>>,
+    pub comments: Option<Vec<PullRequestComment>>,
+    pub reviews: Option<Vec<PullRequestReview>>,
+    pub checks: Option<Vec<u8>>,
+    pub truncations: Vec<Truncation>,
+}
+
+/// One snapshot, which the text and JSON renderers both read.
+pub struct BranchContext {
+    pub in_repo: bool,
+    pub metadata: Option<BranchMetadata>,
+    pub status: Option<WorkingTreeStatus>,
+    pub work_scope: Option<WorkScope>,
+    pub commits: Option<Commits>,
+    pub diffs: Option<Diffs>,
+    pub pull_request: Option<PullRequest>,
+    pub warnings: Vec<str>,
+}

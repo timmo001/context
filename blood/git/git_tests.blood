@@ -1,0 +1,136 @@
+/// The behaviour of `test/git` and of the git parts of `test/cli/args.test.ts`.
+namespace context.git
+
+priv fn drop_dir(move dir: std.r#test.TempDir) needs { std.sys.Fs } {
+    let _ = try std.test.TempDir.close(move dir)
+}
+
+priv fn run_in(root: str, args: Vec<str>) needs { std.sys.Process } {
+    let all: Vec<str> = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main"]
+    for arg in args { all.push(arg.clone()) }
+    let _ = context.lib.run_bounded("git", all, root, 65_536, 30_000)
+}
+
+test "remote details lose their credentials, parsed or not" {
+    let cases: Vec<(str, str)> = [
+        ("https://user:s3cret@github.com/o/r", "https://github.com/o/r"),
+        ("HTTPS://token@Example.COM:443/a b.git", "https://example.com/a%20b.git"),
+        ("http://me:pw@host:80/o/r?x=1#f", "http://host/o/r?x=1#f"),
+        ("https://user:pa/ss@host:bad/o/r", "https://host:bad/o/r"),
+        ("https://a@b@host:bad/o", "https://host:bad/o"),
+        ("https:\\\\user:pw@host\\o", "https://host/o"),
+        ("ssh://user:pw@host/o/r", "ssh://user@host/o/r"),
+        ("ssh://user:pa/ss@host/o/r", "ssh://host/o/r"),
+        ("git+https://token@host/o/r", "git+https://host/o/r"),
+        ("user:pw@host/o/r", "host/o/r"),
+        ("ssh://git@github.com:22/o/r", "ssh://git@github.com:22/o/r"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ("/srv/repos/r@v1", "/srv/repos/r@v1"),
+    ]
+    for case in cases {
+        let (given, expected) = case
+        assert sanitise_remote_url(given.clone()) == expected.clone()
+    }
+}
+
+test "a remote URL names its repository" {
+    let cases: Vec<(str, str)> = [
+        ("git@github.com:owner/repo.git", "owner/repo"),
+        ("https://user:pw@GitHub.com/owner/repo.git/", "owner/repo"),
+        ("ssh://git@GitHub.com/owner/repo", "GitHub.com/owner/repo"),
+        ("https://ghe.example.com:8443/owner/repo", "ghe.example.com/owner/repo"),
+        ("host:owner/repo/extra", "host/owner/repo"),
+        ("/srv/repos/r.git", ""),
+        ("https://github.com/owner", ""),
+    ]
+    for case in cases {
+        let (given, expected) = case
+        assert (parse_remote_repository(given.clone()) ?? "") == expected.clone()
+    }
+}
+
+test "numstat counts follow renames and mark binary files" {
+    let counts = parse_numstat("3\t1\tplain\0-\t-\t\0old name\0new name\05\t0\tline\nbreak\0")
+    let changes = parse_name_status("M\0plain\0R087\0old name\0new name\0A\0line\nbreak\0D\0gone\0", counts)
+    let lines: Vec<str> = Vec.new()
+    for change in changes {
+        let added = if change.added is .Some(n) { std.text.show(n) } else { "-" }
+        let known = if change.counts_known { "counted" } else { "unknown" }
+        lines.push("${change.raw}|$added|$known")
+    }
+    assert std.text.join(lines, ";") == "M\tplain|3|counted;R087\told name\tnew name|-|counted;A\tline\\nbreak|5|counted;D\tgone|-|unknown"
+}
+
+test "limits count UTF-16 units and can split a pair" {
+    let text: str = "a😀b"
+    assert utf16_len(text) == 4
+    let cut = utf16_prefix(text, 2)
+    let out = std.bytes.Bytes.new()
+    context.lib.push_json_string(mut out, cut.view_of())
+    let written = std.text.from_utf8_slice(out.view_of())?
+    assert written == "\"a\\ud83d\""
+}
+
+test "since reads relative, epoch and written dates and rejects the rest" {
+    provide { std.sys.Host } {
+        let accepted: Vec<(str, str)> = [
+            ("0", "1970-01-01T00:00:00.000Z"),
+            ("2d", "2024-03-13T12:00:00.000Z"),
+            ("2 weeks ago", "2024-03-01T12:00:00.000Z"),
+            (" 0 MINUTES AGO ", "2024-03-15T12:00:00.000Z"),
+            ("1.5h", "2024-03-15T10:30:00.000Z"),
+            ("500ms", "2024-03-15T11:59:59.500Z"),
+            ("-10 minutes", "2024-03-15T12:10:00.000Z"),
+            ("2024-02-29", "2024-02-29T00:00:00.000Z"),
+            ("Thu, 01 Jan 1970 00:00:00 GMT", "1970-01-01T00:00:00.000Z"),
+            ("2026-03-05T10:11:12+01:00", "2026-03-05T09:11:12.000Z"),
+        ]
+        for case in accepted {
+            let (value, expected) = case
+            assert context.cli.parse_since_at(value, 1_710_504_000_000)? == expected.clone()
+        }
+        let rejected: Vec<str> = ["", "not-a-date", "-1", "2023-02-29", "Thu, 30 Feb 2023 00:00:00 GMT", "999999999999999999999999", "1.5.5h", "1h 30m", "10 months", "10m trailing", "Infinity"]
+        for value in rejected {
+            let parsed = try context.cli.parse_since_at(value, 1_710_504_000_000)
+            assert parsed.is_err()
+        }
+    }
+}
+
+priv fn snapshot(root: str, options: Options) -> str needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
+    let data = build_context(Runner { cwd: root.clone(), max_bytes: 1_048_576, timeout_ms: 30_000 }, options)?
+    let out = render_text(data, context.lib.Styler { colour: false })
+    context.lib.decode_utf8(out.view_of())
+}
+
+test "a feature branch lists its own commits and refuses a branch diff on the default branch" {
+    provide { std.sys.Host } {
+        let dir = std.test.TempDir.new()?
+        defer drop_dir(move dir)
+        let root: str = dir.path().clone()
+        run_in(root, ["init", "--quiet"])
+        run_in(root, ["commit", "--quiet", "--allow-empty", "-m", "first"])
+        run_in(root, ["remote", "add", "origin", "https://user:s3cret@example.com/o/r.git"])
+        run_in(root, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+        run_in(root, ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"])
+
+        let refused = default_options()
+        refused.branch_diff = true
+        let failed = try snapshot(root, refused)
+        let message = match move failed {
+            .Err(error) => error.message.clone(),
+            .Ok(_) => "",
+        }
+        assert message == "On the default branch (main); --branch-diff requires a feature branch."
+
+        run_in(root, ["checkout", "--quiet", "-b", "topic"])
+        run_in(root, ["commit", "--quiet", "--allow-empty", "-m", "second"])
+        let options = default_options()
+        options.pull_request = false
+        options.remote_details = true
+        let text = snapshot(root, options)?
+        assert text.contains("Branch commits since origin/main (1 commit, ↑ local, ✓ pushed):")
+        assert text.contains("fetch: https://example.com/o/r.git")
+        assert !text.contains("s3cret")
+    }
+}

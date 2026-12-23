@@ -1,0 +1,273 @@
+/// Parsers for git's NUL-delimited output. Mirrors `parsing.ts` and the log parsing in `build.ts`.
+namespace context.git
+
+/// The token that starts a commit in log output.
+pub const COMMIT_MARKER: str = "context-commit"
+
+@derive(Copy)
+pub struct Counts {
+    pub added: Option<u64>,
+    pub deleted: Option<u64>,
+}
+
+/// A safe non-negative integer written in digits.
+pub fn parse_count(value: str) -> Option<u64> {
+    if value.is_empty() { return .None }
+    loop (i: u64 = 0, total: u64 = 0) {
+        if i >= value.len() { break .Some(total) }
+        let b = value.byte(i)
+        if b < '0' || b > '9' || total > 900719925474099 { break .None }
+        continue(i + 1, total * 10 + (b - '0').to_u64())
+    }
+}
+
+priv fn after_newlines(value: str) -> str {
+    let start = loop (i: u64 = 0) {
+        if i >= value.len() || value.byte(i) != '\n' { break i }
+        continue(i + 1)
+    }
+    value[start..value.len()].clone()
+}
+
+priv fn field(fields: Vec<str>, at: u64, end: u64) -> str {
+    if at < end { fields[at].clone() } else { "" }
+}
+
+/// `--numstat -z` records among `fields[start..end]`, by destination path.
+priv fn numstat_fields(fields: Vec<str>, start: u64, end: u64) -> std.BTreeMap<str, Counts> {
+    let counts = std.BTreeMap.new<str, Counts>()
+    loop (index: u64 = start) {
+        if index >= end { break }
+        let record = after_newlines(fields[index])
+        let next = index + 1
+        let bytes: [u8] = record
+        let first = std.bytes.find_byte(bytes, 0, bytes.len(), '\t')
+        if first >= bytes.len() { continue(next) }
+        let second = std.bytes.find_byte(bytes, first + 1, bytes.len(), '\t')
+        if second >= bytes.len() { continue(next) }
+        let added: str = record[0..first].clone()
+        let deleted: str = record[first + 1..second].clone()
+        let path: str = record[second + 1..record.len()].clone()
+        if added.is_empty() || deleted.is_empty() { continue(next) }
+        // A rename leaves the path empty and puts the source and destination after it.
+        let renamed = path.is_empty()
+        let destination = if !renamed {
+            path
+        } else {
+            let after = field(fields, next + 1, end)
+            if after.is_empty() { field(fields, next, end) } else { after }
+        }
+        if !destination.is_empty() {
+            counts.insert(destination, Counts { added: parse_count(added), deleted: parse_count(deleted) })
+        }
+        continue(if renamed { next + 2 } else { next })
+    }
+    counts
+}
+
+/// The fields before the last NUL, and how many there are.
+priv fn nul_fields(output: str) -> Vec<str> { output.split("\0") }
+
+pub fn parse_numstat(output: str) -> std.BTreeMap<str, Counts> {
+    let fields = nul_fields(output)
+    numstat_fields(fields, 0, fields.len() - 1)
+}
+
+/// One file's change, counted when `counts` has its path.
+pub fn file_change(status: str, path: str, counts: std.BTreeMap<str, Counts>, original: Option<str>) -> FileChange {
+    let raw: str = status.clone()
+    raw.push("\t")
+    if original is .Some(source) {
+        raw.push(escaped(source))
+        raw.push("\t")
+    }
+    raw.push(escaped(path))
+    if counts.get_cloned(path) is .Some(found) {
+        FileChange { raw, counts_known: true, added: found.added, deleted: found.deleted }
+    } else {
+        FileChange { raw, counts_known: false, added: .None, deleted: .None }
+    }
+}
+
+/// `text` with its control characters escaped, and lone surrogates as a terminal would get them.
+pub fn escaped(text: [u8]) -> str {
+    let out = context.lib.escape_controls(text)
+    context.lib.replace_surrogates(mut out)
+    try { std.text.from_utf8_slice(out.view_of())? } catch {
+        std.Malformed { .. } => context.lib.decode_utf8(out.view_of()),
+    }
+}
+
+priv fn is_rename(status: str) -> bool { status.starts_with("R") || status.starts_with("C") }
+
+pub fn parse_name_status(output: str, counts: std.BTreeMap<str, Counts>) -> Vec<FileChange> {
+    let fields = nul_fields(output)
+    let end = fields.len() - 1
+    let changes: Vec<FileChange> = Vec.new()
+    loop (index: u64 = 0) {
+        if index >= end { break }
+        let status = fields[index].clone()
+        let first = field(fields, index + 1, fields.len())
+        let next = index + 2
+        if status.is_empty() || first.is_empty() { continue(next) }
+        if is_rename(status) {
+            let destination = field(fields, next, fields.len())
+            if !destination.is_empty() { changes.push(file_change(status, destination, counts, .Some(first))) }
+            continue(next + 1)
+        }
+        changes.push(file_change(status, first, counts, .None))
+        continue(next)
+    }
+    changes
+}
+
+/// A NUL-delimited path list such as `git ls-files -z`.
+pub fn parse_untracked(output: str) -> Vec<FileChange> {
+    let none = std.BTreeMap.new<str, Counts>()
+    let changes: Vec<FileChange> = Vec.new()
+    for path in nul_fields(output) {
+        if !path.is_empty() { changes.push(file_change("??", path, none, .None)) }
+    }
+    changes
+}
+
+/// `git status --short --branch -z` as line-oriented text.
+pub fn parse_short_status(output: str) -> str {
+    let fields = nul_fields(output)
+    let end = fields.len() - 1
+    let out: str = ""
+    let lines: u64 = 0
+    loop (index: u64 = 0) {
+        if index >= end { break }
+        let record = fields[index].clone()
+        if record.is_empty() { continue(index + 1) }
+        if lines > 0 { out.push("\n") }
+        lines += 1
+        if record.starts_with("## ") {
+            out.push("## ")
+            out.push(escaped(record[3..record.len()].clone()))
+            continue(index + 1)
+        }
+        // `XY ` is ASCII, so the cut is on a boundary.
+        let cut = if record.len() < 3 { record.len() } else { record.floor_char_boundary(3) }
+        let prefix: str = record[0..cut].clone()
+        let destination: str = record[cut..record.len()].clone()
+        out.push(prefix)
+        if is_rename(prefix) {
+            out.push(escaped(field(fields, index + 1, fields.len())))
+            out.push(" -> ")
+            out.push(escaped(destination))
+            continue(index + 2)
+        }
+        out.push(escaped(destination))
+        continue(index + 1)
+    }
+    out
+}
+
+/// Each commit's counts from `git log --numstat -z`, by full hash: the index of its map.
+pub struct LogCounts {
+    pub by_hash: std.BTreeMap<str, u64>,
+    pub counts: Vec<std.BTreeMap<str, Counts>>,
+}
+
+priv fn is_marker(value: str) -> bool {
+    value.ends_with(COMMIT_MARKER) && after_newlines(value) == COMMIT_MARKER
+}
+
+pub fn parse_numstat_log(output: str) -> LogCounts {
+    let fields = nul_fields(output)
+    let end = fields.len() - 1
+    let by_hash = std.BTreeMap.new<str, u64>()
+    let counts: Vec<std.BTreeMap<str, Counts>> = Vec.new()
+    loop (index: u64 = 0) {
+        if index >= end { break }
+        if !is_marker(fields[index]) { continue(index + 1) }
+        let hash = field(fields, index + 1, fields.len())
+        let start = index + 2
+        let stop = loop (i: u64 = start) {
+            if i >= end || is_marker(fields[i]) { break i }
+            continue(i + 1)
+        }
+        let first = loop (i: u64 = start) {
+            if i >= stop || !fields[i].is_empty() { break i }
+            continue(i + 1)
+        }
+        by_hash.insert(hash, counts.len())
+        counts.push(numstat_fields(fields, first, stop))
+        continue(stop)
+    }
+    LogCounts { by_hash, counts }
+}
+
+/// A commit's header and files from `git log --name-status -z`.
+pub struct LogCommit {
+    pub full_hash: str,
+    pub short_hash: str,
+    pub iso_date: str,
+    pub subject: str,
+    pub files: Vec<FileChange>,
+}
+
+pub fn parse_log(output: str, numstat: LogCounts) -> Vec<LogCommit> {
+    let fields = nul_fields(output)
+    let count = fields.len()
+    let end = count - 1
+    let commits: Vec<LogCommit> = Vec.new()
+    let none = std.BTreeMap.new<str, Counts>()
+    loop (index: u64 = 0) {
+        if index >= end { break }
+        if !is_marker(fields[index]) { continue(index + 1) }
+        let full_hash = field(fields, index + 1, count)
+        let short_hash = field(fields, index + 2, count)
+        let iso_date = field(fields, index + 3, count)
+        let subject = field(fields, index + 4, count)
+        let files: Vec<FileChange> = Vec.new()
+        let counted = numstat.by_hash.get_cloned(full_hash)
+        let next = loop (i: u64 = index + 5) {
+            if i >= end || is_marker(fields[i]) { break i }
+            let status = after_newlines(fields[i])
+            if status.is_empty() { continue(i + 1) }
+            let first = field(fields, i + 1, count)
+            if first.is_empty() { continue(i + 2) }
+            let renamed = is_rename(status)
+            let path = if renamed { field(fields, i + 2, count) } else { first.clone() }
+            if !path.is_empty() {
+                let original: Option<str> = if renamed { .Some(first) } else { .None }
+                if counted is .Some(at) {
+                    files.push(file_change(status, path, numstat.counts[at], original))
+                } else {
+                    files.push(file_change(status, path, none, original))
+                }
+            }
+            continue(if renamed { i + 3 } else { i + 2 })
+        }
+        commits.push(LogCommit { full_hash, short_hash, iso_date, subject, files })
+        continue(next)
+    }
+    commits
+}
+
+/// `git rev-list --left-right --count base...HEAD`, as behind then ahead.
+@derive(Copy)
+pub struct AheadBehind {
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+pub fn parse_ahead_behind(output: str) -> Option<AheadBehind> {
+    let bytes = context.lib.trim(output)
+    let fields: Vec<str> = Vec.new()
+    let start = loop (i: u64 = 0, start: u64 = 0) {
+        if i >= bytes.len() { break start }
+        let space = context.lib.space_len(bytes, i)
+        if space == 0 { continue(i + 1, start) }
+        if i > start { fields.push(context.lib.decode_utf8(bytes[start..i])) }
+        continue(i + space, i + space)
+    }
+    if start < bytes.len() { fields.push(context.lib.decode_utf8(bytes[start..bytes.len()])) }
+    if fields.len() != 2 { return .None }
+    let .Some(behind) = parse_count(fields[0]) else { return .None }
+    let .Some(ahead) = parse_count(fields[1]) else { return .None }
+    .Some(AheadBehind { ahead, behind })
+}

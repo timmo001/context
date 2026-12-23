@@ -1,0 +1,388 @@
+/// The text `context git` prints. Mirrors `renderText.ts`.
+namespace context.git
+
+/// The lines so far, joined by newlines.
+struct Lines {
+    out: std.bytes.Bytes,
+    count: u64,
+}
+
+priv fn Lines.add(mut l: Lines, line: [u8]) {
+    if l.count > 0 { l.out.push_byte('\n') }
+    l.out.push_bytes(line)
+    l.count += 1
+}
+
+priv fn Lines.blank(mut l: Lines) {
+    let none: str = ""
+    l.add(none)
+}
+
+/// Several lines of untrusted text, with `\r\n` and `\r` as newlines.
+pub fn safe_multiline(value: [u8]) -> std.bytes.Bytes {
+    let plain = std.bytes.Bytes.with_capacity(value.len())
+    loop (i: u64 = 0) {
+        if i >= value.len() { break }
+        if value[i] == '\r' {
+            plain.push_byte('\n')
+            continue(if i + 1 < value.len() && value[i + 1] == '\n' { i + 2 } else { i + 1 })
+        }
+        plain.push_byte(value[i])
+        continue(i + 1)
+    }
+    context.lib.escape_multiline(plain.view_of())
+}
+
+priv fn format_file(file: FileChange) -> str {
+    let out: str = file.raw.clone()
+    if !file.counts_known { return out }
+    match (file.added, file.deleted) {
+        (.Some(added), .Some(deleted)) => out.push("  (+$added -$deleted)"),
+        _ => out.push("  (binary)"),
+    }
+    out
+}
+
+priv fn Lines.files(mut l: Lines, files: Vec<FileChange>) {
+    if files.is_empty() { l.add("  (none)") }
+    for file in files { l.add(format_file(file)) }
+}
+
+priv fn Lines.styled(mut l: Lines, text: std.bytes.Bytes) { l.add(text.view_of()) }
+
+priv fn or_text(value: [u8], fallback: str) -> str {
+    if value.is_empty() { fallback.clone() } else { escaped(value) }
+}
+
+/// `  Label: value`.
+priv fn Lines.field(mut l: Lines, styler: context.lib.Styler, label: str, value: str) {
+    let line = std.bytes.Bytes.new()
+    line.push_str("  ")
+    line.push_bytes(styler.label(label).view_of())
+    line.push_str(" ")
+    line.push_str(value)
+    l.add(line.view_of())
+}
+
+/// Each line of `body` under `indent`.
+priv fn Lines.indented(mut l: Lines, indent: str, body: [u8]) {
+    let n = body.len()
+    loop (start: u64 = 0) {
+        let end = std.bytes.find_byte(body, start, n, '\n')
+        let line = std.bytes.Bytes.with_capacity(indent.len() + end - start)
+        line.push_str(indent)
+        line.push_bytes(body[start..end])
+        l.add(line.view_of())
+        if end >= n { break }
+        continue(end + 1)
+    }
+}
+
+priv fn Lines.section(mut l: Lines, styler: context.lib.Styler, title: str) {
+    let line = std.bytes.Bytes.new()
+    line.push_str("  ")
+    line.push_bytes(styler.heading(title).view_of())
+    l.add(line.view_of())
+}
+
+priv fn Lines.comments(mut l: Lines, comments: Vec<PullRequestComment>, styler: context.lib.Styler) needs { std.sys.Clock } {
+    l.blank()
+    l.section(styler, "Comments (${comments.len()}):")
+    if comments.is_empty() { l.add("    (none)") }
+    for comment in comments {
+        let author = escaped(comment.author.view_of())
+        let age = relative_time(escaped(comment.created_at.view_of()), context.lib.now_ms())
+        l.add("    @$author $age:")
+        let body = safe_multiline(comment.body.view_of())
+        l.indented("      ", context.lib.trim(body.view_of()))
+    }
+}
+
+priv fn Lines.reviews(mut l: Lines, reviews: Vec<PullRequestReview>, styler: context.lib.Styler) needs { std.sys.Clock } {
+    l.blank()
+    l.section(styler, "Reviews (${reviews.len()}):")
+    if reviews.is_empty() { l.add("    (none)") }
+    for review in reviews {
+        let author = escaped(review.author.view_of())
+        let state = escaped(review.state.view_of())
+        let age = relative_time(escaped(review.submitted_at.view_of()), context.lib.now_ms())
+        let header = "    @$author $state $age"
+        let body = safe_multiline(review.body.view_of())
+        let text = context.lib.trim(body.view_of())
+        if text.is_empty() {
+            l.add(header)
+        } else {
+            header.push(":")
+            l.add(header)
+            l.indented("      ", text)
+        }
+    }
+}
+
+priv fn Lines.pull_request(mut l: Lines, pr: PullRequest, styler: context.lib.Styler) needs { std.sys.Clock } {
+    let s = pr.summary
+    let title = escaped(s.title.view_of())
+    let number = s.number.clone()
+    l.styled(styler.heading("Pull request #$number: $title"))
+
+    let state = or_text(s.state.view_of(), "(unknown)")
+    let draft = if s.is_draft { "yes" } else { "no" }
+    let draft_label = context.lib.decode_utf8(styler.label("Draft:").view_of())
+    l.field(styler, "State:", "$state · $draft_label $draft")
+    l.field(styler, "Review decision:", or_text(s.review_decision.view_of(), "(none)"))
+    l.field(styler, "Mergeability:", or_text(s.merge_state_status.view_of(), "(unknown)"))
+    let head = or_text(s.head_ref_name.view_of(), "(unknown)")
+    let base = or_text(s.base_ref_name.view_of(), "(unknown)")
+    l.field(styler, "Branches:", "$head → $base")
+    l.field(styler, "Comments:", std.text.show(s.comment_count))
+
+    if pr.labels is .Some(labels) {
+        let names: str = ""
+        for i in 0..labels.len() {
+            if i > 0 { names.push(", ") }
+            names.push(escaped(labels[i].view_of()))
+        }
+        l.field(styler, "Labels:", if labels.is_empty() { "(none)" } else { names })
+    }
+
+    l.field(styler, "URL:", or_text(s.url.view_of(), "(unknown)"))
+
+    if pr.description is .Some(description) {
+        l.blank()
+        l.section(styler, "Description:")
+        let body = safe_multiline(description.view_of())
+        let text = context.lib.trim(body.view_of())
+        if text.is_empty() { l.add("    (none)") } else { l.indented("    ", text) }
+    }
+
+    if pr.comments is .Some(comments) { l.comments(comments, styler) }
+    if pr.reviews is .Some(reviews) { l.reviews(reviews, styler) }
+
+    if pr.checks is .Some(checks) {
+        l.blank()
+        l.section(styler, "Checks:")
+        let body = safe_multiline(checks.view_of())
+        let text = context.lib.trim(body.view_of())
+        if text.is_empty() { l.add("    (none)") } else { l.indented("    ", text) }
+    }
+}
+
+priv fn pluralise(count: u64, noun: str) -> str {
+    if count == 1 { "$count $noun" } else { "$count ${noun}s" }
+}
+
+priv fn heading_time(value: str) -> str needs { std.sys.Clock } {
+    let .Some(ms) = context.lib.parse_date(value) else { return "unknown time" }
+    context.lib.local_label(ms)
+}
+
+priv fn commits_heading(range: CommitRange, records: Vec<CommitRecord>) -> str needs { std.sys.Clock } {
+    let shown = records.len()
+    let count = pluralise(shown, "commit")
+    let legend = "↑ local, ✓ pushed"
+    match range {
+        .Branch { since_ref } => "Branch commits since ${escaped(since_ref)} ($count, $legend):",
+        .Today { total, limit } => if total > limit {
+            "Today's commits from 00:00 ($shown of $total commits, max $limit; use --since for more, $legend):"
+        } else {
+            "Today's commits from 00:00 ($count, $legend):"
+        },
+        .Since { since } => "Recent commits since ${heading_time(since)} ($count, $legend):",
+        .Recent => {
+            let oldest = if shown == 0 { "" } else { records[shown - 1].iso_date.clone() }
+            "Recent commits from ${heading_time(oldest)} ($count, $legend):"
+        },
+    }
+}
+
+priv fn remote_url(url: str) -> str { or_text(url, "(unknown)") }
+
+priv fn Lines.metadata(mut l: Lines, meta: BranchMetadata, styler: context.lib.Styler) {
+    let name = or_text(meta.repository_name, "(unknown)")
+    let root = or_text(meta.repository_root, "(unknown)")
+    let line = styler.heading("Repository:")
+    line.push_str(" $name ($root)")
+    l.styled(line)
+
+    let branch = or_text(meta.current_branch, "(detached)")
+    let line = styler.heading("Branch:")
+    line.push_str(" $branch")
+    if !meta.head_sha.is_empty() { line.push_str(" @ ${escaped(meta.head_sha)}") }
+    l.styled(line)
+
+    let base = or_text(meta.base_ref.clone() ?? "", "(unresolved)")
+    let counts = match (meta.ahead, meta.behind) {
+        (.Some(ahead), .Some(behind)) => "$ahead ahead, $behind behind",
+        _ => "comparison unavailable",
+    }
+    let line = styler.heading("Base:")
+    line.push_str(" $base ($counts)")
+    l.styled(line)
+
+    let remote = meta.default_remote.clone() ?? ""
+    let main = meta.default_branch.clone() ?? ""
+    let default_ref = if remote.is_empty() || main.is_empty() { "(unresolved)" } else { "${escaped(remote)}/${escaped(main)}" }
+    let line = styler.heading("Default:")
+    line.push_str(" $default_ref")
+    l.styled(line)
+
+    if meta.remote_details is .Some(details) {
+        l.styled(styler.heading("Remotes:"))
+        if details.is_empty() { l.add("  (none)") }
+        for detail in details {
+            l.add("  ${escaped(detail.name)}:")
+            l.add("    fetch: ${remote_url(detail.fetch_url)}")
+            l.add("    push: ${remote_url(detail.push_url)}")
+        }
+    }
+}
+
+priv fn Lines.diff(mut l: Lines, diff: Option<str>) {
+    if diff is .Some(text) {
+        if !text.is_empty() {
+            l.blank()
+            l.styled(safe_multiline(text))
+        }
+    }
+}
+
+priv fn hint(data: BranchContext) -> Option<str> {
+    if data.diffs is .Some(_) { return .None }
+    let notes: str = ""
+    let branch_base: str = if data.commits is .Some(commits) {
+        match commits.range {
+            .Branch { since_ref } => escaped(since_ref),
+            _ => "",
+        }
+    } else {
+        ""
+    }
+    if branch_base.is_empty() {
+        notes.push("Run `context git --diff` for the full staged and unstaged diff.")
+    } else {
+        notes.push("Run `context git --branch-diff` for the full diff vs $branch_base, or --diff for the working-tree diff.")
+    }
+
+    if data.pull_request is .Some(pr) {
+        let missing: Vec<str> = Vec.new()
+        if pr.comments is .None { missing.push("--comments") }
+        if pr.reviews is .None { missing.push("--reviews") }
+        if pr.labels is .None { missing.push("--labels") }
+        if pr.checks is .None { missing.push("--checks") }
+        let n = missing.len()
+        if n > 0 {
+            let list: str = missing[0].clone()
+            if n == 2 { list.push(" or ${missing[1]}") }
+            if n > 2 {
+                for i in 1..n - 1 { list.push(", ${missing[i]}") }
+                list.push(", or ${missing[n - 1]}")
+            }
+            notes.push("\nAdd $list for more PR detail.")
+        }
+    }
+
+    notes.push("\nUse --json for the structured branch-context payload.")
+    notes.push("\n`context git --help` lists all flags.")
+    .Some(notes)
+}
+
+/// The snapshot as text, ending in a newline.
+pub fn render_text(data: BranchContext, styler: context.lib.Styler) -> std.bytes.Bytes needs { std.sys.Clock } {
+    if !data.in_repo {
+        let out = std.bytes.Bytes.new()
+        out.push_str("Not a git repository.\n")
+        return out
+    }
+
+    let l = Lines { out: std.bytes.Bytes.new(), count: 0 }
+    if data.metadata is .Some(meta) {
+        l.metadata(meta, styler)
+    } else {
+        let line = styler.heading("Branch:")
+        line.push_str(" (metadata omitted)")
+        l.styled(line)
+    }
+    l.blank()
+
+    if data.pull_request is .Some(pr) {
+        l.pull_request(pr, styler)
+        l.blank()
+    }
+
+    if data.status is .Some(status) {
+        l.styled(styler.heading("Unstaged:"))
+        l.files(status.unstaged)
+        if data.diffs is .Some(diffs) { l.diff(diffs.unstaged) }
+        l.blank()
+
+        l.styled(styler.heading("Staged:"))
+        l.files(status.staged)
+        if data.diffs is .Some(diffs) { l.diff(diffs.staged) }
+        l.blank()
+
+        l.add("Untracked:")
+        l.files(status.untracked)
+        l.blank()
+    }
+
+    if data.work_scope is .Some(scope) {
+        if scope is .Collected { files, diff_stat, .. } {
+            let comparison: str = if data.commits is .Some(commits) {
+                match commits.range {
+                    .Branch { since_ref } => since_ref.clone(),
+                    _ => "default branch",
+                }
+            } else {
+                "default branch"
+            }
+            l.add("Branch changes vs ${escaped(comparison)}:")
+            l.files(files)
+            if !context.lib.trim(diff_stat).is_empty() {
+                l.blank()
+                l.add("Diff stat:")
+                for line in diff_stat.split("\n") {
+                    if !context.lib.trim(line).is_empty() { l.add("  ${escaped(line)}") }
+                }
+            }
+            l.blank()
+        }
+    }
+
+    if data.commits is .Some(commits) {
+        l.styled(styler.heading(commits_heading(commits.range, commits.records)))
+        if commits.records.is_empty() { l.add("  (none)") }
+        for commit in commits.records {
+            let line = if commit.pushed { styler.success("✓") } else { styler.dim("↑") }
+            let hash = escaped(commit.short_hash)
+            let age = commit.relative_time.clone()
+            let subject = escaped(commit.subject)
+            line.push_str(" $hash $age - $subject")
+            l.styled(line)
+            for file in commit.files { l.add("    ${format_file(file)}") }
+        }
+    }
+
+    if data.diffs is .Some(diffs) {
+        if diffs.branch is .Some(branch) {
+            l.blank()
+            let ref_name = escaped(branch.ref_name)
+            let merge_base = escaped(branch.merge_base)
+            l.styled(styler.heading("Diff vs $ref_name (merge-base $merge_base):"))
+            if branch.diff.is_empty() { l.add("  (no differences)") } else { l.styled(safe_multiline(branch.diff)) }
+        }
+    }
+
+    if !data.warnings.is_empty() {
+        l.blank()
+        for warning in data.warnings { l.styled(styler.warn("! ${escaped(warning)}")) }
+    }
+
+    if hint(data) is .Some(notes) {
+        l.blank()
+        l.styled(styler.markdown(notes))
+    }
+
+    let Lines { out, .. } = move l
+    out.push_byte('\n')
+    out
+}

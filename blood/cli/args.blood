@@ -1,10 +1,18 @@
 /// Parses one command's arguments as `args.ts` does, with its messages.
 namespace context.cli
 
+/// What an option takes: nothing, a value as written, or a `--since` time.
+@derive(Copy)
+pub enum ValueKind {
+    Flag,
+    Text,
+    Since,
+}
+
 pub struct OptionSpec {
     pub name: str,
     pub short: Option<str>,
-    pub takes_value: bool,
+    pub value: ValueKind,
 }
 
 pub struct CommandSpec {
@@ -40,7 +48,7 @@ priv fn find_option(spec: CommandSpec, given: str) -> Option<u64> {
 }
 
 /// The arguments after the command's own name.
-pub fn parse_args(spec: CommandSpec, args: Vec<str>) -> ParsedArgs fails { UsageError } {
+pub fn parse_args(spec: CommandSpec, args: Vec<str>) -> ParsedArgs needs { std.sys.Clock } fails { UsageError } {
     let options = std.BTreeMap.new<str, str>()
     let positionals: Vec<str> = Vec.new()
     let parse_options = true
@@ -69,7 +77,7 @@ pub fn parse_args(spec: CommandSpec, args: Vec<str>) -> ParsedArgs fails { Usage
 
         if options.contains(name) { fail command_error(spec, "option '${name}' may only be specified once") }
 
-        if !spec.options[at].takes_value {
+        if spec.options[at].value is .Flag {
             if inline is .Some(_) { fail command_error(spec, "option '${name}' does not take a value") }
             options.insert(name, "")
             continue(index + 1)
@@ -83,6 +91,13 @@ pub fn parse_args(spec: CommandSpec, args: Vec<str>) -> ParsedArgs fails { Usage
             ("", 1)
         }
         if value.is_empty() { fail command_error(spec, "option '${name}' requires a value") }
+        let value = if spec.options[at].value is .Since {
+            try { parse_since(value)? } catch {
+                InvalidSince { message } => fail command_error(spec, message),
+            }
+        } else {
+            value
+        }
         options.insert(name, value)
         continue(index + used)
     }

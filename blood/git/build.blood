@@ -1,0 +1,434 @@
+/// Collects the branch-context snapshot from git and GitHub. Mirrors `build.ts`.
+///
+/// The git commands, their arguments and their order are the original's, so a failure names the
+/// same command.
+namespace context.git
+
+priv const MIN_RECENT_COMMIT_LIMIT: u64 = 10
+priv const MAX_RECENT_COMMIT_LIMIT: u64 = 20
+
+/// Where and how commands run.
+pub struct Runner {
+    pub cwd: str,
+    pub max_bytes: u64,
+    pub timeout_ms: u64,
+}
+
+/// A failure that ends the whole command.
+pub struct ContextError {
+    pub message: str,
+}
+
+@derive(Copy)
+priv enum Reason {
+    Spawn,
+    Exit,
+    Timeout,
+    OutputLimit,
+}
+
+priv struct GitFailure {
+    code: i64,
+    reason: Reason,
+    stderr: str,
+}
+
+/// `git <args>`'s stdout.
+priv fn git(runner: Runner, args: Vec<str>) -> str needs { std.sys.Process } fails { GitFailure } {
+    let max = runner.max_bytes
+    // `run_bytes` reads a limit of 0 as its own maximum.
+    let ran = context.lib.run_bounded("git", args, runner.cwd, if max == 0 { 1 } else { max }, runner.timeout_ms)
+    match move ran {
+        .TimedOut => fail GitFailure { code: -1, reason: .Timeout, stderr: "" },
+        .Failed { message } => fail GitFailure { code: -1, reason: .Spawn, stderr: message },
+        .Done { code, stdout, stderr, truncated } => {
+            if truncated || stdout.len() + stderr.len() > max {
+                // The original reports the status git ended with, 0 when it had already finished.
+                fail GitFailure { code: code.to_i64(), reason: .OutputLimit, stderr: context.lib.decode_utf8(stderr.view_of()) }
+            }
+            if code != 0 {
+                fail GitFailure { code: code.to_i64(), reason: .Exit, stderr: context.lib.decode_utf8(stderr.view_of()) }
+            }
+            context.lib.decode_utf8(stdout.view_of())
+        },
+    }
+}
+
+priv fn command_line(args: Vec<str>) -> str { "git ${std.text.join(args, " ")}" }
+
+priv fn failed(args: Vec<str>, code: i64, detail: str) -> ContextError {
+    let message = "${command_line(args)} failed with exit $code"
+    if !detail.is_empty() {
+        message.push(": ")
+        message.push(detail)
+    }
+    ContextError { message: escaped(message) }
+}
+
+/// Stdout of a command that has to succeed.
+priv fn git_output(runner: Runner, args: Vec<str>) -> str needs { std.sys.Process } fails { ContextError } {
+    try { git(runner, args)? } catch {
+        GitFailure { code, stderr, .. } => fail failed(args, code, stderr),
+    }
+}
+
+/// A probe's failure when it isn't git saying no.
+priv fn broken(args: Vec<str>, code: i64, reason: Reason, stderr: str) -> ContextError {
+    let detail = context.lib.decode_utf8(context.lib.trim(stderr))
+    let detail = if !detail.is_empty() {
+        detail
+    } else {
+        match reason {
+            .Spawn => "spawn",
+            .Exit => "exit",
+            .Timeout => "timeout",
+            .OutputLimit => "output_limit",
+        }
+    }
+    failed(args, code, detail)
+}
+
+/// Trimmed stdout, or `.None` when git exits with a failure.
+priv fn probe(runner: Runner, args: Vec<str>) -> Option<str> needs { std.sys.Process } fails { ContextError } {
+    try {
+        let out = git(runner, args)?
+        .Some(context.lib.decode_utf8(context.lib.trim(out)))
+    } catch {
+        GitFailure { code, reason, stderr } => {
+            if reason is .Exit { return .None }
+            fail broken(args, code, reason, stderr)
+        },
+    }
+}
+
+priv fn ref_exists(runner: Runner, ref_name: str) -> bool needs { std.sys.Process } fails { ContextError } {
+    let args: Vec<str> = ["rev-parse", "--verify", "--quiet", ref_name.clone()]
+    try {
+        let _ = git(runner, args)?
+        true
+    } catch {
+        GitFailure { code, reason, stderr } => {
+            if reason is .Exit && code == 1 { return false }
+            fail broken(args, code, reason, stderr)
+        },
+    }
+}
+
+priv fn trimmed_output(runner: Runner, args: Vec<str>) -> str needs { std.sys.Process } fails { ContextError } {
+    let out = git_output(runner, args)?
+    context.lib.decode_utf8(context.lib.trim(out))
+}
+
+priv fn repository_name(root: str) -> str {
+    let name: str = ""
+    for part in root.split("/") {
+        if !part.is_empty() { name = part.clone() }
+    }
+    name
+}
+
+priv fn collect_status(runner: Runner) -> WorkingTreeStatus needs { std.sys.Process } fails { ContextError } {
+    let unstaged_names = git_output(runner, ["diff", "--name-status", "-z"])?
+    let unstaged_counts = parse_numstat(git_output(runner, ["diff", "--numstat", "-z"])?)
+    let unstaged = parse_name_status(unstaged_names, unstaged_counts)
+    let staged_names = git_output(runner, ["diff", "--cached", "--name-status", "-z"])?
+    let staged_counts = parse_numstat(git_output(runner, ["diff", "--cached", "--numstat", "-z"])?)
+    let staged = parse_name_status(staged_names, staged_counts)
+    let untracked = parse_untracked(git_output(runner, ["ls-files", "--others", "--exclude-standard", "-z"])?)
+    let short = parse_short_status(git_output(runner, ["status", "--short", "--branch", "-z"])?)
+    WorkingTreeStatus { unstaged, staged, untracked, short }
+}
+
+priv fn collect_remote_details(runner: Runner, remotes: Vec<str>) -> Vec<RemoteDetail> needs { std.sys.Process } fails { ContextError } {
+    let details: Vec<RemoteDetail> = Vec.new()
+    for name in remotes {
+        let fetch_url = sanitise_remote_url(trimmed_output(runner, ["remote", "get-url", name.clone()])?)
+        let push_url = sanitise_remote_url(trimmed_output(runner, ["remote", "get-url", "--push", name.clone()])?)
+        details.push(RemoteDetail { name: name.clone(), fetch_url, push_url })
+    }
+    details
+}
+
+priv fn collect_work_scope(runner: Runner, fork_base: str) -> WorkScope needs { std.sys.Process } fails { ContextError } {
+    let fields = git_output(runner, ["log", "-z", "--format=%h%x00%s", "$fork_base..HEAD"])?.split("\0")
+    let commits: Vec<BranchCommit> = Vec.new()
+    loop (i: u64 = 0) {
+        if i + 1 >= fields.len() { break }
+        let written = fields[i].clone()
+        let start = loop (j: u64 = 0) {
+            if j >= written.len() || written.byte(j) != '\n' { break j }
+            continue(j + 1)
+        }
+        if start < written.len() {
+            commits.push(BranchCommit { hash: written[start..written.len()].clone(), subject: fields[i + 1].clone() })
+        }
+        continue(i + 2)
+    }
+    let names = git_output(runner, ["diff", "--name-status", "-z", "$fork_base...HEAD"])?
+    let counts = parse_numstat(git_output(runner, ["diff", "--numstat", "-z", "$fork_base...HEAD"])?)
+    let files = parse_name_status(names, counts)
+    let diff_stat = trimmed_output(runner, ["diff", "--stat", "$fork_base...HEAD"])?
+    .Collected { base_ref: fork_base.clone(), commits, files, diff_stat }
+}
+
+struct Ranged {
+    range: CommitRange,
+    args: Vec<str>,
+}
+
+priv fn resolve_commit_range(runner: Runner, fork_base: Option<str>, since: Option<str>) -> Ranged needs { std.sys.Process } fails { ContextError } {
+    if fork_base is .Some(base) {
+        return Ranged { range: .Branch { since_ref: base.clone() }, args: ["$base..HEAD"] }
+    }
+    if since is .Some(from) {
+        return Ranged { range: .Since { since: from.clone() }, args: ["--since", from.clone(), "HEAD"] }
+    }
+    let counted = trimmed_output(runner, ["rev-list", "--count", "--since=midnight", "HEAD"])?
+    // `Number("")` is 0.
+    let total: Option<u64> = if counted.is_empty() { .Some(0) } else { parse_count(counted) }
+    let .Some(total) = total else { fail ContextError { message: "Unable to parse today's commit count." } }
+    let limit = std.num.min(MAX_RECENT_COMMIT_LIMIT, std.num.max(MIN_RECENT_COMMIT_LIMIT, total))
+    let range: CommitRange = if total > MIN_RECENT_COMMIT_LIMIT { .Today { total, limit } } else { .Recent }
+    Ranged { range, args: ["-n", std.text.show(limit), "HEAD"] }
+}
+
+priv fn collect_commits(runner: Runner, fork_base: Option<str>, base_ref: Option<str>, since: Option<str>) -> Commits needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
+    // A commit is pushed when the base ref reaches it: `base..HEAD` lists the ones it doesn't.
+    let base_exists = if base_ref is .Some(base) { ref_exists(runner, base)? } else { false }
+    let ahead = std.BTreeSet.new<str>()
+    if base_ref is .Some(base) {
+        if base_exists {
+            for line in git_output(runner, ["rev-list", "$base..HEAD"])?.split("\n") {
+                let hash = context.lib.trim(line)
+                if !hash.is_empty() { ahead.insert(context.lib.decode_utf8(hash)) }
+            }
+        }
+    }
+    let ranged = resolve_commit_range(runner, fork_base, since)?
+    let Ranged { range, args } = move ranged
+
+    let log_args: Vec<str> = ["log", "--name-status", "-z", "--format=$COMMIT_MARKER%x00%H%x00%h%x00%cI%x00%s%x00"]
+    let numstat_args: Vec<str> = ["log", "--numstat", "-z", "--format=$COMMIT_MARKER%x00%H%x00"]
+    for arg in args {
+        log_args.push(arg.clone())
+        numstat_args.push(arg.clone())
+    }
+    let log = git_output(runner, log_args)?
+    let numstat = git_output(runner, numstat_args)?
+    let now = context.lib.now_ms()
+
+    let records: Vec<CommitRecord> = Vec.new()
+    for commit in parse_log(log, parse_numstat_log(numstat)) {
+        let pushed = base_exists && !ahead.contains(commit.full_hash)
+        records.push(CommitRecord {
+            iso_date: commit.iso_date.clone(),
+            short_hash: commit.short_hash.clone(),
+            relative_time: relative_time(commit.iso_date, now),
+            subject: commit.subject.clone(),
+            pushed,
+            files: commit.files.clone(),
+        })
+    }
+    Commits { range, records }
+}
+
+/// `3h ago` for an ISO time, or `unknown`.
+pub fn relative_time(value: str, now: i64) -> str needs { std.sys.Clock } {
+    let .Some(time) = context.lib.parse_date(value) else { return "unknown" }
+    let elapsed = now - time
+    let seconds = if elapsed > 0 { elapsed / 1000 } else { 0 }
+    if seconds < 5 { return "just now" }
+    if seconds < 60 { return "${seconds}s ago" }
+    if seconds < 3600 { return "${seconds / 60}m ago" }
+    if seconds < 86400 { return "${seconds / 3600}h ago" }
+    "${seconds / 86400}d ago"
+}
+
+struct BranchFacts {
+    branch: str,
+    default_branch: Option<str>,
+    default_ref: Option<str>,
+    on_default: Option<bool>,
+    default_ref_exists: bool,
+}
+
+priv fn resolve_branch_diff(runner: Runner, facts: BranchFacts) -> BranchDiff needs { std.sys.Process } fails { ContextError } {
+    if facts.on_default is .Some(on) {
+        if on {
+            let name = facts.default_branch.clone() ?? ""
+            fail ContextError { message: "On the default branch ($name); --branch-diff requires a feature branch." }
+        }
+    }
+    let default_ref = facts.default_ref.clone() ?? ""
+    if !facts.default_ref_exists || default_ref.is_empty() {
+        fail ContextError { message: "Cannot resolve the default branch ref for --branch-diff." }
+    }
+    let merge_base = probe(runner, ["merge-base", default_ref.clone(), "HEAD"])? ?? ""
+    if merge_base.is_empty() {
+        fail ContextError { message: "Cannot find a merge base between $default_ref and HEAD for --branch-diff." }
+    }
+    let diff = git_output(runner, ["diff", merge_base.clone()])?
+    let short = if merge_base.len() < 7 { merge_base } else { merge_base[0..merge_base.floor_char_boundary(7)].clone() }
+    BranchDiff { ref_name: default_ref, merge_base: short, diff }
+}
+
+priv fn collect_diffs(runner: Runner, options: Options, facts: BranchFacts) -> Option<Diffs> needs { std.sys.Process } fails { ContextError } {
+    if !options.diff && !options.branch_diff { return .None }
+    let unstaged: Option<str> = if options.diff { .Some(git_output(runner, ["diff"])?) } else { .None }
+    let staged: Option<str> = if options.diff { .Some(git_output(runner, ["diff", "--cached"])?) } else { .None }
+    let branch: Option<BranchDiff> = if options.branch_diff { .Some(resolve_branch_diff(runner, facts)?) } else { .None }
+    .Some(Diffs { unstaged, staged, branch })
+}
+
+priv fn empty_context(in_repo: bool) -> BranchContext {
+    BranchContext {
+        in_repo,
+        metadata: .None,
+        status: .None,
+        work_scope: .None,
+        commits: .None,
+        diffs: .None,
+        pull_request: .None,
+        warnings: Vec.new(),
+    }
+}
+
+/// The snapshot for the repository at `runner.cwd`. Git failures end it; GitHub's become
+/// warnings.
+pub fn build_context(runner: Runner, options: Options) -> BranchContext needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
+    let inside = probe(runner, ["rev-parse", "--is-inside-work-tree"])? ?? ""
+    if inside != "true" { return empty_context(false) }
+
+    let found = resolve_default_remote(git_output(runner, ["remote"])?)
+    let remote = found.remote.clone()
+    let symbolic: Option<str> = if remote is .Some(name) {
+        probe(runner, ["symbolic-ref", "refs/remotes/$name/HEAD"])?
+    } else {
+        .None
+    }
+    let default_branch: Option<str> = match (remote, symbolic) {
+        (.Some(name), .Some(ref_name)) => parse_default_branch(ref_name, name),
+        _ => .None,
+    }
+
+    let branch = trimmed_output(runner, ["branch", "--show-current"])?
+    let on_default: Option<bool> = if default_branch is .Some(name) { .Some(branch == name) } else { .None }
+    let root = trimmed_output(runner, ["rev-parse", "--show-toplevel"])?
+    let head_sha = trimmed_output(runner, ["rev-parse", "--short", "HEAD"])?
+
+    // The upstream, so unpushed commits show; the remote's default branch without one.
+    let upstream = probe(runner, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"])?
+    let default_ref: Option<str> = match (remote, default_branch) {
+        (.Some(name), .Some(main)) => .Some("$name/$main"),
+        _ => .None,
+    }
+    let base_ref: Option<str> = if upstream is .Some(found) { .Some(found.clone()) } else { default_ref.clone() }
+    let base_exists = if base_ref is .Some(base) {
+        if base.is_empty() { false } else { ref_exists(runner, base)? }
+    } else {
+        false
+    }
+
+    let counted: Option<AheadBehind> = if base_exists {
+        let base = base_ref.clone() ?? ""
+        let parsed = parse_ahead_behind(git_output(runner, ["rev-list", "--left-right", "--count", "$base...HEAD"])?)
+        if parsed is .None { fail ContextError { message: "Unable to parse ahead/behind counts for '$base'." } }
+        parsed
+    } else {
+        .None
+    }
+
+    let off_default = if on_default is .Some(on) { !on } else { false }
+    let default_ref_exists = if off_default {
+        if default_ref is .Some(name) { ref_exists(runner, name)? } else { false }
+    } else {
+        false
+    }
+    let fork_base: Option<str> = if default_ref_exists { default_ref.clone() } else { .None }
+
+    let metadata: Option<BranchMetadata> = if options.branch_metadata {
+        let remote_details: Option<Vec<RemoteDetail>> = if options.remote_details {
+            .Some(collect_remote_details(runner, found.remotes)?)
+        } else {
+            .None
+        }
+        let ahead: Option<u64> = if counted is .Some(c) { .Some(c.ahead) } else { .None }
+        let behind: Option<u64> = if counted is .Some(c) { .Some(c.behind) } else { .None }
+        .Some(BranchMetadata {
+            repository_name: repository_name(root),
+            repository_root: root.clone(),
+            current_branch: branch.clone(),
+            head_sha,
+            default_remote: remote.clone(),
+            default_branch: default_branch.clone(),
+            base_ref: base_ref.clone(),
+            upstream_ref: upstream.clone() ?? "",
+            ahead,
+            behind,
+            on_default_branch: on_default,
+            remotes: found.remotes.clone(),
+            remote_details,
+        })
+    } else {
+        .None
+    }
+
+    let warnings: Vec<str> = Vec.new()
+    let status: Option<WorkingTreeStatus> = if options.status { .Some(collect_status(runner)?) } else { .None }
+
+    let work_scope: Option<WorkScope> = if !options.work_scope {
+        .None
+    } else if on_default is .Some(true) {
+        .Some(.NotApplicable)
+    } else if fork_base is .Some(base) {
+        .Some(collect_work_scope(runner, base)?)
+    } else {
+        warnings.push("Skipped work-scope collection: default branch is unresolved.")
+        .Some(.Unresolved)
+    }
+
+    let commits = collect_commits(runner, fork_base, base_ref, options.since)?
+    let facts = BranchFacts {
+        branch: branch.clone(),
+        default_branch,
+        default_ref,
+        on_default,
+        default_ref_exists,
+    }
+    let diffs = collect_diffs(runner, options, facts)?
+
+    let wants = options.pull_request && !branch.is_empty() && off_default
+    let remote_url: Option<str> = if wants {
+        if remote is .Some(name) { probe(runner, ["remote", "get-url", name.clone()])? } else { .None }
+    } else {
+        .None
+    }
+    let repository: Option<str> = if remote_url is .Some(url) { parse_remote_repository(url) } else { .None }
+    let pull_request: Option<PullRequest> = .None
+    let pull_warnings: Vec<str> = Vec.new()
+    if wants {
+        if repository is .Some(found_repository) {
+            let result = collect_pull_request(runner, options, found_repository, branch)
+            let PullResult { data, warnings } = move result
+            pull_request = data
+            pull_warnings = warnings
+        } else {
+            warnings.push("Skipped pull request collection: the default remote is not a GitHub repository.")
+        }
+    }
+    if options.pull_request && !branch.is_empty() && on_default is .None {
+        warnings.push("Skipped pull request collection: default branch is unresolved.")
+    }
+    for warning in pull_warnings { warnings.push(warning.clone()) }
+
+    BranchContext {
+        in_repo: true,
+        metadata,
+        status,
+        work_scope,
+        commits: .Some(commits),
+        diffs,
+        pull_request,
+        warnings,
+    }
+}

@@ -22,6 +22,8 @@ pub fn Styler.command(s: Styler, text: [u8]) -> std.bytes.Bytes { wrap(s, "\u{1b
 
 pub fn Styler.dim(s: Styler, text: [u8]) -> std.bytes.Bytes { wrap(s, "\u{1b}[2m", text) }
 
+pub fn Styler.success(s: Styler, text: [u8]) -> std.bytes.Bytes { s.command(text) }
+
 pub fn Styler.warn(s: Styler, text: [u8]) -> std.bytes.Bytes { wrap(s, "\u{1b}[33m", text) }
 
 /// Markdown inline code spans in the command style.
