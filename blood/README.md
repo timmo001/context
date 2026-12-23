@@ -92,3 +92,9 @@ the TypeScript version prints them, so change them when it changes.
   server exits; the TypeScript version lets them finish first.
 - A tool's `structuredContent` has its keys in `--json`'s order, not the output
   schema's.
+- A `ping` or list request whose id is that of a running tool call is answered
+  as usual, and so is the call; the TypeScript version sends one reply for the
+  two, sometimes an error. It also drops whatever arrives in the same write as
+  a second tool call with a running call's id.
+- A number given as the method is named as it was written (`1.50`, `1e21`), not
+  as JavaScript prints it (`1.5`, `1e+21`).

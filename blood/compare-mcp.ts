@@ -324,6 +324,42 @@ const sessions: Session[] = [
       request("quick", "ping"),
     ],
   },
+  {
+    name: "ids too large to hold, and methods that aren't text",
+    lines: [
+      ...started(),
+      ...['"ping"', '"nope"'].flatMap((method) =>
+        ["1e400", "-1e400", `1${"0".repeat(400)}`].map(
+          (id) => new Raw(`{"jsonrpc":"2.0","id":${id},"method":${method}}`),
+        ),
+      ),
+      new Raw('{"jsonrpc":"2.0","id":1e400,"method":"tools/call","params":{"name":"command_help","arguments":{}}}'),
+      new Raw('{"jsonrpc":"2.0","id":41,"method":1e400}'),
+      ...[["a"], ["ping"], ["a", "b"], [["a", "b"], "c"], [], [null, "a", null], [{ a: 1 }], [""], [[]], [true, 2]].map(
+        (method) => ({ jsonrpc: "2.0", id: ++next, method }),
+      ),
+    ],
+  },
+  {
+    // The second of two requests with one id is dropped. The TypeScript version also loses
+    // whatever arrives with it, so it comes last.
+    name: "one id twice",
+    burst: true,
+    lines: [
+      ...started(),
+      request("same", "tools/call", { name: "git_context", arguments: {} }),
+      request("same", "tools/call", { name: "command_help", arguments: {} }),
+    ],
+  },
+  {
+    name: "two ids read as none",
+    burst: true,
+    lines: [
+      ...started(),
+      new Raw('{"jsonrpc":"2.0","id":1e400,"method":"tools/call","params":{"name":"git_context","arguments":{}}}'),
+      request(null, "tools/call", { name: "command_help", arguments: {} }),
+    ],
+  },
 ];
 
 /** Run one session, returning each line the server wrote and its exit code. */

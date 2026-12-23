@@ -68,7 +68,7 @@ run = "bun run format:check"
 description = "Lint, type-check, verify formatting, build the library package and check the docs site"
 depends = ["lint", "typecheck", "format:check", "build:packages", "docs:check"]
 
-# The experimental Blood port of `context git` and `context stack`. It uses the globally installed Blood.
+# The experimental Blood port of `context`. It uses the globally installed Blood.
 [tasks."blood:build"]
 description = "Build the Blood version of context to dist/context-blood"
 dir = "blood"
