@@ -49,9 +49,8 @@ coloured text through `script`, and prints the first differing bytes.
   retries or a rate-limit check.
 - `--since` takes ISO and RFC 2822 dates. Some other strings that JavaScript's
   `Date.parse` guesses at, such as `March 5 2026`, are refused.
-- A `git` command that runs out of time or output is killed outright. The
-  TypeScript version asks it to stop first (`SIGTERM`), so it can remove its
-  lock files.
+- With `CONTEXT_COMMAND_TIMEOUT_MS=0`, the error gives the `git` command's status
+  as -1; the TypeScript version gives 0 when `git` finished before the signal.
 
 `context stack`:
 

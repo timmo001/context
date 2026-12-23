@@ -1,7 +1,7 @@
 /// The behaviour of `test/stack/detect.test.ts`.
 namespace context.stack
 
-priv fn repository() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn repository() -> std.r#test.TempDir needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let dir = std.test.TempDir.new()?
     git(dir.path(), ["init", "--quiet"])
     dir
@@ -11,7 +11,7 @@ priv fn discard(move dir: std.r#test.TempDir) needs { std.sys.Fs } {
     let _ = try std.test.TempDir.close(move dir)
 }
 
-priv fn git(root: str, args: Vec<str>) needs { std.sys.Process } {
+priv fn git(root: str, args: Vec<str>) needs { std.sys.Clock, std.sys.Process } {
     let _ = context.lib.run_bounded("git", args, root, 65_536, 30_000)
 }
 
@@ -32,11 +32,11 @@ priv fn write(root: str, file: str, content: str) needs { std.sys.Fs } fails { s
     std.sys.Fs.write_atomic(prefix, data)?
 }
 
-priv fn scan(root: str, max_depth: u64, max_files: u64) -> Snapshot needs { std.sys.Fs, std.sys.Process } {
+priv fn scan(root: str, max_depth: u64, max_files: u64) -> Snapshot needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     detect(Options { root: root.clone(), timeout_ms: 30_000, max_depth, max_files })
 }
 
-priv fn scan_defaults(root: str) -> Snapshot needs { std.sys.Fs, std.sys.Process } {
+priv fn scan_defaults(root: str) -> Snapshot needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     scan(root, MAX_DEPTH, MAX_FILES)
 }
 

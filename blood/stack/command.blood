@@ -14,7 +14,7 @@ pub fn stack_command_spec() -> context.cli.CommandSpec {
 }
 
 /// What `context stack` writes to stdout.
-pub fn run_stack(args: context.cli.ParsedArgs) -> std.bytes.Bytes needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run_stack(args: context.cli.ParsedArgs) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if context.cli.has_option(args, "--help") {
         let help = std.bytes.Bytes.new()
         help.push_str(HELP)

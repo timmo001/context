@@ -12,40 +12,158 @@ pub enum Run {
     Failed { message: str },
 }
 
+@derive(Copy)
+priv enum Ended {
+    Exited { code: i64 },
+    Over,
+    OutOfTime,
+}
+
+priv const SIGTERM: i32 = 15
+priv const STOP_GRACE_NS: u64 = 100_000_000
+
+/// How long one wait on stdout lasts while stderr is still open, so what it wrote meanwhile is
+/// counted against the cap.
+priv const SLICE_NS: u64 = 20_000_000
+
 priv fn failure(tag: str, step: str, program: str, args: Vec<str>) -> Run {
     let joined = std.text.join(args, " ")
     .Failed { message: "${tag}: ChildProcess.${step} (${program} ${joined})" }
 }
 
-/// Runs `program` in `cwd`, keeping at most `max_bytes` of its output.
-pub fn run_bounded(program: str, args: Vec<str>, cwd: str, max_bytes: u64, timeout_ms: u64) -> Run needs { std.sys.Process } {
+priv fn spawn_failure(kind: std.sys.IoKind, program: str, args: Vec<str>) -> Run {
+    match kind {
+        .NotFound => failure("NotFound", "spawn", program, args),
+        .Denied => failure("PermissionDenied", "spawn", program, args),
+        .NotDir | .IsDir => failure("BadResource", "spawn", program, args),
+        _ => failure("Unknown", "spawn", program, args),
+    }
+}
+
+priv fn exit_code(exit: Option<std.sys.Exit>) -> i64 {
+    match exit {
+        .Some(.Code { code }) => code.to_i64(),
+        _ => -1,
+    }
+}
+
+/// One read of a pipe: false once it has closed. Nothing to read within `wait_ns` leaves it open.
+priv fn read_pipe(mut child: std.sys.IoChild, errors: bool, mut into: std.bytes.Bytes, wait_ns: u64) -> bool fails { std.sys.IoError } {
+    let read = try {
+        if errors { child.read_stderr_within(mut into, wait_ns)? } else { child.read_stdout_within(mut into, wait_ns)? }
+    }
+    match move read {
+        .Ok(count) => count > 0,
+        .Err(error) => {
+            if error.kind != .TimedOut { fail error }
+            true
+        },
+    }
+}
+
+/// Reads both pipes until they close and the child exits, the cap is passed or `deadline` comes.
+priv fn capture(mut child: std.sys.IoChild, max_bytes: u64, deadline: u64, mut stdout: std.bytes.Bytes, mut stderr: std.bytes.Bytes) -> Ended needs { std.sys.Clock } fails { std.sys.IoError } {
+    let out_open = true
+    let err_open = true
+    while out_open || err_open {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return .OutOfTime }
+        let left = deadline - now
+        if out_open {
+            out_open = read_pipe(mut child, false, mut stdout, if err_open && left > SLICE_NS { SLICE_NS } else { left })?
+        }
+        if err_open {
+            err_open = read_pipe(mut child, true, mut stderr, if out_open { 0 } else { left })?
+        }
+        if stdout.len() > max_bytes || stderr.len() > max_bytes { return .Over }
+    }
+    let now = std.sys.Clock.now()
+    let exit = child.wait_within(if now < deadline { deadline - now } else { 0 })?
+    if exit.is_none() { return .OutOfTime }
+    .Exited { code: exit_code(exit) }
+}
+
+/// Sends `SIGTERM` to the child's whole process group, as the original does, so a `git` it
+/// started itself (in a submodule, say) removes its lock files too. Only `kill` can name a group.
+priv fn terminate_group(pid: u32) -> bool needs { std.sys.Process } {
+    let cmd = std.sys.command("kill")
+    cmd.args.push("-s")
+    cmd.args.push("TERM")
+    cmd.args.push("--")
+    cmd.args.push("-$pid")
+    let ran = try std.sys.run_bytes(cmd, 4_096)
+    match move ran {
+        .Ok(output) => output.status == .Code { code: 0 },
+        .Err(_) => false,
+    }
+}
+
+/// Stops a child as the original does: `SIGTERM`, then a kill 100 ms later for whatever still
+/// holds its pipes. Answers the status it ended with.
+priv fn stop(move child: std.sys.IoChild) -> i64 needs { std.sys.Clock, std.sys.Process } {
+    let running = move child
+    let pid = running.pid()
+    let signalled = if terminate_group(pid) {
+        true
+    } else {
+        let leader = try std.sys.Process.kill(pid.to_u64(), SIGTERM)
+        leader.is_ok()
+    }
+    // One that can't be signalled gets no grace: it is killed at once.
+    let grace = if signalled { STOP_GRACE_NS } else { 0 }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let drained = try capture(mut running, std.u64.MAX, std.sys.Clock.now() + grace, mut out, mut err)
+    let code = match move drained {
+        .Ok(.Exited { code }) => code,
+        _ => {
+            let exit = try running.wait_within(0)
+            match move exit {
+                .Ok(status) => exit_code(status),
+                .Err(_) => -1,
+            }
+        },
+    }
+    running.abort()
+    code
+}
+
+priv fn kept(move bytes: std.bytes.Bytes, max_bytes: u64) -> Vec<u8> {
+    let all = std.bytes.Bytes.into_vec(move bytes)
+    if all.len() <= max_bytes { return all }
+    all.slice(0, max_bytes)
+}
+
+/// Runs `program` in `cwd`, keeping at most `max_bytes` of each stream.
+pub fn run_bounded(program: str, args: Vec<str>, cwd: str, max_bytes: u64, timeout_ms: u64) -> Run needs { std.sys.Clock, std.sys.Process } {
     if timeout_ms == 0 { return .TimedOut }
     let cmd = std.sys.command(program)
     for arg in args { cmd.args.push(arg.clone()) }
     cmd.cwd = cwd.clone()
-    std.sys.timeout(mut cmd, if timeout_ms < 1_000_000_000_000 { timeout_ms * 1_000_000 } else { 1_000_000_000_000_000_000 })
-    let ran = try std.sys.run_bytes(cmd, max_bytes)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: false }
+    let child = std.sys.spawn_io(cmd, options) catch {
+        std.sys.IoError { kind, .. } => return spawn_failure(kind, program, args),
+    }
+    let budget = if timeout_ms < 1_000_000_000_000 { timeout_ms * 1_000_000 } else { 1_000_000_000_000_000_000 }
+    let stdout = std.bytes.Bytes.new()
+    let stderr = std.bytes.Bytes.new()
+    let ran = try capture(mut child, max_bytes, std.sys.Clock.now() + budget, mut stdout, mut stderr)
     match move ran {
-        .Ok(output) => {
-            if output.timed_out { return .TimedOut }
-            let std.sys.BytesOutput { status, stdout, stderr, truncated, .. } = move output
-            // A full buffer means stdout itself ran over, not only stderr.
-            let over = truncated && stdout.len() >= max_bytes
-            match status {
-                .Code { code } => .Done { code: code.to_i64(), stdout, stderr, truncated: over },
-                _ => if over {
-                    .Done { code: -1, stdout, stderr, truncated: true }
-                } else {
-                    failure("Unknown", "exitCode", program, args)
-                },
-            }
+        .Ok(.Exited { code }) => {
+            child.abort()
+            .Done { code, stdout: kept(move stdout, max_bytes), stderr: kept(move stderr, max_bytes), truncated: false }
         },
-        .Err(error) => match error.kind {
-            .TimedOut => .TimedOut,
-            .NotFound => failure("NotFound", "spawn", program, args),
-            .Denied => failure("PermissionDenied", "spawn", program, args),
-            .NotDir | .IsDir => failure("BadResource", "spawn", program, args),
-            _ => failure("Unknown", "spawn", program, args),
+        .Ok(.Over) => {
+            let code = stop(move child)
+            .Done { code, stdout: kept(move stdout, max_bytes), stderr: kept(move stderr, max_bytes), truncated: true }
+        },
+        .Ok(.OutOfTime) => {
+            let _ = stop(move child)
+            .TimedOut
+        },
+        .Err(_) => {
+            let _ = stop(move child)
+            failure("Unknown", "exitCode", program, args)
         },
     }
 }

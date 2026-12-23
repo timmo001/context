@@ -34,7 +34,7 @@ priv struct GitFailure {
 }
 
 /// `git <args>`'s stdout.
-priv fn git(runner: Runner, args: Vec<str>) -> str needs { std.sys.Process } fails { GitFailure } {
+priv fn git(runner: Runner, args: Vec<str>) -> str needs { std.sys.Clock, std.sys.Process } fails { GitFailure } {
     let max = runner.max_bytes
     // `run_bytes` reads a limit of 0 as its own maximum.
     let ran = context.lib.run_bounded("git", args, runner.cwd, if max == 0 { 1 } else { max }, runner.timeout_ms)
@@ -66,7 +66,7 @@ priv fn failed(args: Vec<str>, code: i64, detail: str) -> ContextError {
 }
 
 /// Stdout of a command that has to succeed.
-priv fn git_output(runner: Runner, args: Vec<str>) -> str needs { std.sys.Process } fails { ContextError } {
+priv fn git_output(runner: Runner, args: Vec<str>) -> str needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     try { git(runner, args)? } catch {
         GitFailure { code, stderr, .. } => fail failed(args, code, stderr),
     }
@@ -89,7 +89,7 @@ priv fn broken(args: Vec<str>, code: i64, reason: Reason, stderr: str) -> Contex
 }
 
 /// Trimmed stdout, or `.None` when git exits with a failure.
-priv fn probe(runner: Runner, args: Vec<str>) -> Option<str> needs { std.sys.Process } fails { ContextError } {
+priv fn probe(runner: Runner, args: Vec<str>) -> Option<str> needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     try {
         let out = git(runner, args)?
         .Some(context.lib.decode_utf8(context.lib.trim(out)))
@@ -101,7 +101,7 @@ priv fn probe(runner: Runner, args: Vec<str>) -> Option<str> needs { std.sys.Pro
     }
 }
 
-priv fn ref_exists(runner: Runner, ref_name: str) -> bool needs { std.sys.Process } fails { ContextError } {
+priv fn ref_exists(runner: Runner, ref_name: str) -> bool needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     let args: Vec<str> = ["rev-parse", "--verify", "--quiet", ref_name.clone()]
     try {
         let _ = git(runner, args)?
@@ -114,7 +114,7 @@ priv fn ref_exists(runner: Runner, ref_name: str) -> bool needs { std.sys.Proces
     }
 }
 
-priv fn trimmed_output(runner: Runner, args: Vec<str>) -> str needs { std.sys.Process } fails { ContextError } {
+priv fn trimmed_output(runner: Runner, args: Vec<str>) -> str needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     let out = git_output(runner, args)?
     context.lib.decode_utf8(context.lib.trim(out))
 }
@@ -127,7 +127,7 @@ priv fn repository_name(root: str) -> str {
     name
 }
 
-priv fn collect_status(runner: Runner) -> WorkingTreeStatus needs { std.sys.Process } fails { ContextError } {
+priv fn collect_status(runner: Runner) -> WorkingTreeStatus needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     let unstaged_names = git_output(runner, ["diff", "--name-status", "-z"])?
     let unstaged_counts = parse_numstat(git_output(runner, ["diff", "--numstat", "-z"])?)
     let unstaged = parse_name_status(unstaged_names, unstaged_counts)
@@ -139,7 +139,7 @@ priv fn collect_status(runner: Runner) -> WorkingTreeStatus needs { std.sys.Proc
     WorkingTreeStatus { unstaged, staged, untracked, short }
 }
 
-priv fn collect_remote_details(runner: Runner, remotes: Vec<str>) -> Vec<RemoteDetail> needs { std.sys.Process } fails { ContextError } {
+priv fn collect_remote_details(runner: Runner, remotes: Vec<str>) -> Vec<RemoteDetail> needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     let details: Vec<RemoteDetail> = Vec.new()
     for name in remotes {
         let fetch_url = sanitise_remote_url(trimmed_output(runner, ["remote", "get-url", name.clone()])?)
@@ -149,7 +149,7 @@ priv fn collect_remote_details(runner: Runner, remotes: Vec<str>) -> Vec<RemoteD
     details
 }
 
-priv fn collect_work_scope(runner: Runner, fork_base: str) -> WorkScope needs { std.sys.Process } fails { ContextError } {
+priv fn collect_work_scope(runner: Runner, fork_base: str) -> WorkScope needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     let fields = git_output(runner, ["log", "-z", "--format=%h%x00%s", "$fork_base..HEAD"])?.split("\0")
     let commits: Vec<BranchCommit> = Vec.new()
     loop (i: u64 = 0) {
@@ -176,7 +176,7 @@ struct Ranged {
     args: Vec<str>,
 }
 
-priv fn resolve_commit_range(runner: Runner, fork_base: Option<str>, since: Option<str>) -> Ranged needs { std.sys.Process } fails { ContextError } {
+priv fn resolve_commit_range(runner: Runner, fork_base: Option<str>, since: Option<str>) -> Ranged needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     if fork_base is .Some(base) {
         return Ranged { range: .Branch { since_ref: base.clone() }, args: ["$base..HEAD"] }
     }
@@ -252,7 +252,7 @@ struct BranchFacts {
     default_ref_exists: bool,
 }
 
-priv fn resolve_branch_diff(runner: Runner, facts: BranchFacts) -> BranchDiff needs { std.sys.Process } fails { ContextError } {
+priv fn resolve_branch_diff(runner: Runner, facts: BranchFacts) -> BranchDiff needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     if facts.on_default is .Some(on) {
         if on {
             let name = facts.default_branch.clone() ?? ""
@@ -272,7 +272,7 @@ priv fn resolve_branch_diff(runner: Runner, facts: BranchFacts) -> BranchDiff ne
     BranchDiff { ref_name: default_ref, merge_base: short, diff }
 }
 
-priv fn collect_diffs(runner: Runner, options: Options, facts: BranchFacts) -> Option<Diffs> needs { std.sys.Process } fails { ContextError } {
+priv fn collect_diffs(runner: Runner, options: Options, facts: BranchFacts) -> Option<Diffs> needs { std.sys.Clock, std.sys.Process } fails { ContextError } {
     if !options.diff && !options.branch_diff { return .None }
     let unstaged: Option<str> = if options.diff { .Some(git_output(runner, ["diff"])?) } else { .None }
     let staged: Option<str> = if options.diff { .Some(git_output(runner, ["diff", "--cached"])?) } else { .None }

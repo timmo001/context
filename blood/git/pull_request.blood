@@ -226,7 +226,7 @@ pub fn error_messages(s: [u8]) -> str fails { Unexpected } {
 }
 
 /// One `gh api graphql` call: its response's bytes.
-priv fn graphql(runner: Runner, document: str, fields: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { LookupError } {
+priv fn graphql(runner: Runner, document: str, fields: Vec<str>) -> Vec<u8> needs { std.sys.Clock, std.sys.Process } fails { LookupError } {
     let args: Vec<str> = ["api", "graphql", "--hostname=github.com", "-f", "query=$document"]
     for field in fields { args.push(field.clone()) }
     let ran = context.lib.run_bounded("gh", args, runner.cwd, RESPONSE_BYTES, runner.timeout_ms)
@@ -292,7 +292,7 @@ priv fn split_repository(repository: str) -> Repository {
 }
 
 /// The branch's pull requests, newest first. Every page is read before any node is decoded.
-priv fn search(runner: Runner, repository: str, branch: str) -> Vec<Found> needs { std.sys.Process } fails { LookupError } {
+priv fn search(runner: Runner, repository: str, branch: str) -> Vec<Found> needs { std.sys.Clock, std.sys.Process } fails { LookupError } {
     let repo = split_repository(repository)
     let pages: Vec<Page> = Vec.new()
     let count: u64 = 0
@@ -415,7 +415,7 @@ pub fn parse_checks(s: [u8]) -> std.bytes.Bytes fails { Unexpected } {
     out
 }
 
-priv fn checks_of(runner: Runner, repository: str, number: str) -> std.bytes.Bytes needs { std.sys.Process } fails { LookupError } {
+priv fn checks_of(runner: Runner, repository: str, number: str) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Process } fails { LookupError } {
     let repo = split_repository(repository)
     let fields: Vec<str> = ["-f", "owner=${repo.owner}", "-f", "name=${repo.name}", "-F", "number=$number"]
     let response = graphql(runner, CHECKS_QUERY, fields)?
@@ -534,7 +534,7 @@ priv fn warned(warning: str) -> PullResult {
 
 /// The pull request for `branch`: an open one wins over a closed or merged one, and the newest
 /// wins after that, as `gh pr view` picks.
-pub fn collect_pull_request(runner: Runner, options: Options, repository: str, branch: str) -> PullResult needs { std.sys.Process } {
+pub fn collect_pull_request(runner: Runner, options: Options, repository: str, branch: str) -> PullResult needs { std.sys.Clock, std.sys.Process } {
     let results = try search(runner, repository, branch)
     let results = match move results {
         .Ok(found) => found,

@@ -104,7 +104,7 @@ priv fn terminated_paths(output: [u8]) -> Vec<str> {
     files
 }
 
-priv fn git_files(options: Options) -> FileList needs { std.sys.Process } {
+priv fn git_files(options: Options) -> FileList needs { std.sys.Clock, std.sys.Process } {
     let inside = context.lib.run_bounded("git", ["rev-parse", "--is-inside-work-tree"], options.root, 65_536, options.timeout_ms)
     match inside {
         .TimedOut => return .Unavailable { warning: "Git worktree detection timed out after ${options.timeout_ms}ms." },
@@ -590,7 +590,7 @@ priv fn is_directory(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// A deterministic, bounded summary of the stack of `options.root`.
-pub fn detect(options: Options) -> Snapshot needs { std.sys.Fs, std.sys.Process } {
+pub fn detect(options: Options) -> Snapshot needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let root = options.root.clone()
     if !is_directory(root) { return empty_snapshot(root, "'${root}' is not a readable directory.") }
 

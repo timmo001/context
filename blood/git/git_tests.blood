@@ -5,7 +5,7 @@ priv fn drop_dir(move dir: std.r#test.TempDir) needs { std.sys.Fs } {
     let _ = try std.test.TempDir.close(move dir)
 }
 
-priv fn run_in(root: str, args: Vec<str>) needs { std.sys.Process } {
+priv fn run_in(root: str, args: Vec<str>) needs { std.sys.Clock, std.sys.Process } {
     let all: Vec<str> = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "init.defaultBranch=main"]
     for arg in args { all.push(arg.clone()) }
     let _ = context.lib.run_bounded("git", all, root, 65_536, 30_000)
