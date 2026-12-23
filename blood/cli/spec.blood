@@ -23,8 +23,8 @@ pub struct OptionSpec {
 pub struct ArgumentSpec {
     pub name: str,
     pub description: str = "",
-    /// Whether shells complete it with file names.
-    pub files: bool = false,
+    /// Whether shells complete it with folder names.
+    pub directories: bool = false,
     pub choices: Vec<str> = [],
 }
 
@@ -108,7 +108,7 @@ priv fn stack() -> CommandSpec {
             "--plain         Disable ANSI styling in text output",
         ],
         arguments: [
-            ArgumentSpec { name: "dir", description: "Directory to scan (default: current working directory)", files: true },
+            ArgumentSpec { name: "dir", description: "Directory to scan (default: current working directory)", directories: true },
         ],
         options: [
             json_option(),

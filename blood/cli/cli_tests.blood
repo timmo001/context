@@ -53,6 +53,9 @@ test "help and every completion script name every command and option" {
             for script in scripts { assert script.contains(option.name[2..option.name.len()]) }
         }
     }
+    // Each argument is offered only at its own position
+    assert scripts[0].contains("if (( position == 1 )) && [[ $$cur != -* ]]; then\n        COMPREPLY=( $$(compgen -W 'git stack'")
+    assert scripts[1].contains("-n '__context_argument agent 1' -a 'git stack'")
     // Quoted braces are never expanded, which breaks completion for the whole command in Zsh
     assert scripts[2].contains("'(-h --help)'{-h,--help}'[")
 }
