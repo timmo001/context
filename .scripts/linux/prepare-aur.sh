@@ -6,7 +6,8 @@ repo_root="$(cd "$script_dir/../.." && pwd)"
 output_dir="${1:?output directory required}"
 
 cd "$repo_root"
-prefix_version="$(bun -e 'const pkg = await Bun.file("package.json").json(); process.stdout.write(pkg.version)')"
+prefix_version="$(sed -n 's/^pub const VERSION: str = "\([^"]*\)"$/\1/p' blood/version.blood)"
+[[ -n "$prefix_version" ]]
 pkgver="${prefix_version}.r$(git rev-list --count HEAD).g$(git rev-parse --short=7 HEAD)"
 
 mkdir -p "$output_dir"

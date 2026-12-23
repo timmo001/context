@@ -11,7 +11,7 @@ python = "3.15.2"
 "npm:markdownlint-cli2" = "0.25.0"
 jactionlint = "2.7.2"
 shellcheck = "0.12.0"
-# The Blood version of context. blood/package.lock pins the same release.
+# blood/package.lock and .scripts/linux/PKGBUILD pin the same release.
 "github:anomalyco/blood" = "0.0.19"
 
 [tasks.install]
