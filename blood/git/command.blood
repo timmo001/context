@@ -28,7 +28,8 @@ pub fn runner_from_env(cwd: str) -> Runner needs { std.sys.Env } {
     }
 }
 
-priv fn options_from(args: context.cli.ParsedArgs) -> Options {
+/// The options `context git`'s flags ask for.
+pub fn options_from(args: context.cli.ParsedArgs) -> Options {
     let json = context.cli.has_option(args, "--json")
     let options = default_options()
     options.branch_metadata = !context.cli.has_option(args, "--no-branch-metadata")
