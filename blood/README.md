@@ -1,0 +1,41 @@
+# context stack in Blood
+
+An experimental port of `context stack` to Blood. The
+TypeScript version is the reference and the one that's installed; this one should
+print the same bytes for text, `--plain` and `--json`, with the same stderr and
+exit codes. No other command is ported.
+
+It needs `blood` (0.0.19) on `PATH` and `git`.
+
+## Build, test and compare
+
+```bash
+mise run blood:build                    # dist/context-blood
+mise run blood:check                    # type-check and lint; Blood has no formatter
+mise run blood:test
+mise run blood:compare -- ~/repos/*/    # both builds on each directory
+```
+
+`blood:compare` builds both versions, then runs each in every mode, including
+coloured text through `script`, and prints the first differing bytes.
+
+## Layout
+
+- `main.blood`: the command line.
+- `cli/`: argument parsing.
+- `lib/`: what other commands will share: process running, text escaping and
+  truncation, JSON, collation, colour, environment and paths.
+- `stack/`: the port of `packages/effect-context/src/stack/context/`.
+
+## Where it can differ
+
+- Sorting follows `localeCompare` for ASCII, accented Latin, common ligatures and
+  punctuation, and fullwidth and mathematical letters. Other accented letters
+  (Greek, Cyrillic, Latin beyond Extended-A), other symbols and other scripts
+  are ordered by code point, which can differ from ICU.
+- Blood's `toml` refuses a `pyproject.toml`, `Cargo.toml` or `Pipfile` nested
+  more than 64 levels deep. Bun accepts a few thousand.
+- With `PATH` set to an empty string, the TypeScript version still finds `git`
+  in the default directories; this one reports that it wasn't found.
+- With a timeout of a few milliseconds (`CONTEXT_COMMAND_TIMEOUT_MS`), which
+  `git` command runs out of time is a race in both versions.
