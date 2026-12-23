@@ -26,6 +26,9 @@
     "docs/dist/**",
     "docs/.astro",
     "docs/.astro/**",
+    // Blume's generated site, ignored by Git.
+    "docs/.blume/**",
+    "docs/.blume-verify/**",
     // Blood's store, which holds its packages' own documents.
     "blood/.blood/**",
     "dot-migration/**",
