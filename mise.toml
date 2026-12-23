@@ -68,9 +68,9 @@ run = "bun run format:check"
 description = "Lint, type-check, verify formatting, build the library package and check the docs site"
 depends = ["lint", "typecheck", "format:check", "build:packages", "docs:check"]
 
-# The experimental Blood port of `context stack`. It uses the globally installed Blood.
+# The experimental Blood port of `context git` and `context stack`. It uses the globally installed Blood.
 [tasks."blood:build"]
-description = "Build the Blood version of context stack to dist/context-blood"
+description = "Build the Blood version of context to dist/context-blood"
 dir = "blood"
 run = "blood build -o ../dist/context-blood --release"
 
@@ -88,7 +88,7 @@ run = [
 ]
 
 [tasks."blood:compare"]
-description = "Compare the TypeScript and Blood stack output on each given directory"
+description = "Compare the TypeScript and Blood output on each given directory"
 depends = ["build", "blood:build"]
 run = "bun blood/compare.ts"
 

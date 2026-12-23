@@ -1,7 +1,11 @@
-// Runs the TypeScript and Blood builds of `context stack` on each directory in text, `--plain`,
-// `--json` and coloured text, and reports where stdout, stderr or the exit code differ.
+// Runs the TypeScript and Blood builds of a `context` command on each directory, in every mode,
+// and reports where stdout, stderr or the exit code differ. A mismatch is run once more first,
+// since relative times move with the clock.
 //
-//   bun blood/compare.ts [--ts <path>] [--blood <path>] <dir>...
+//   bun blood/compare.ts [--command stack|git|git-pr] [--ts <path>] [--blood <path>] <dir>...
+//
+// `git` passes `--no-pr` in every mode, so it can run over many repositories without calling
+// GitHub; `git-pr` is for a handful of branches with real pull requests.
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -9,6 +13,7 @@ import { parseArgs } from "node:util";
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    command: { type: "string", default: "stack" },
     ts: {
       type: "string",
       default: resolve(import.meta.dirname, "../dist/context"),
@@ -20,26 +25,83 @@ const { values, positionals } = parseArgs({
   },
 });
 
-if (positionals.length === 0) {
-  console.error("usage: bun blood/compare.ts <dir>...");
+interface Mode {
+  readonly flags: readonly string[];
+  readonly colour?: boolean;
+}
+
+const stackModes: readonly Mode[] = [
+  { flags: [] },
+  { flags: ["--plain"] },
+  { flags: ["--json"] },
+  { flags: [], colour: true },
+];
+
+const local: readonly (readonly string[])[] = [
+  [],
+  ["--remotes"],
+  ["--no-branch-metadata"],
+  ["--no-status"],
+  ["--no-work-scope"],
+  ["--no-branch-metadata", "--no-status", "--no-work-scope"],
+  ["--diff"],
+  ["--branch-diff"],
+  ["--remotes", "--diff", "--branch-diff"],
+  ["--since", "2 weeks ago"],
+  ["--since=2026-01-01"],
+  ["--json"],
+  ["--json", "--remotes"],
+  ["--json", "--no-branch-metadata", "--no-status"],
+  ["--json", "--no-work-scope"],
+  ["--json", "--diff", "--branch-diff"],
+  ["--json", "--since", "1700000000"],
+];
+
+const gitModes: readonly Mode[] = [
+  ...local.map((flags) => ({ flags: ["--no-pr", ...flags] })),
+  { flags: ["--no-pr"], colour: true },
+  { flags: ["--no-pr", "--remotes", "--diff"], colour: true },
+];
+
+const details = ["--labels", "--comments", "--reviews", "--checks"];
+
+const pullModes: readonly Mode[] = [
+  { flags: [] },
+  { flags: ["--json"] },
+  { flags: details },
+  { flags: ["--json", ...details] },
+  { flags: ["--no-description", "--comments"] },
+  { flags: details, colour: true },
+];
+
+const commands = {
+  stack: { name: "stack", modes: stackModes },
+  git: { name: "git", modes: gitModes },
+  "git-pr": { name: "git", modes: pullModes },
+};
+
+const chosen = commands[values.command as keyof typeof commands];
+
+if (chosen === undefined || positionals.length === 0) {
+  console.error(
+    "usage: bun blood/compare.ts [--command stack|git|git-pr] <dir>...",
+  );
   process.exit(2);
 }
 
 const builds = { ts: resolve(values.ts), blood: resolve(values.blood) };
-
-const modes = [
-  { name: "(text)", flags: [], colour: false },
-  { name: "--plain", flags: ["--plain"], colour: false },
-  { name: "--json", flags: ["--json"], colour: false },
-  { name: "(terminal)", flags: [], colour: true },
-];
 
 function quote(part: string): string {
   return `'${part.replaceAll("'", `'\\''`)}'`;
 }
 
 // Text is only coloured on a terminal, which `script` provides.
-function run(binary: string, argv: readonly string[], colour: boolean) {
+function run(
+  binary: string,
+  argv: readonly string[],
+  cwd: string,
+  colour: boolean,
+) {
   const [command, rest] = colour
     ? [
         "script",
@@ -48,8 +110,9 @@ function run(binary: string, argv: readonly string[], colour: boolean) {
     : [binary, [...argv]];
 
   const result = spawnSync(command, rest, {
+    cwd,
     env: colour ? { ...process.env, NO_COLOR: "" } : process.env,
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer: 256 * 1024 * 1024,
   });
 
   return {
@@ -72,36 +135,52 @@ function firstDifference(expected: Buffer, actual: Buffer): string | undefined {
   return `byte ${at} of ${expected.length}/${actual.length}\n      ts:    ${show(expected)}\n      blood: ${show(actual)}`;
 }
 
+function compare(directory: string, mode: Mode): readonly string[] {
+  // `stack` takes its directory as an argument; `git` reads the one it runs in.
+  const argv =
+    chosen.name === "stack"
+      ? ["stack", directory, ...mode.flags]
+      : [chosen.name, ...mode.flags];
+
+  const cwd = chosen.name === "stack" ? process.cwd() : directory;
+  const expected = run(builds.ts, argv, cwd, mode.colour ?? false);
+  const actual = run(builds.blood, argv, cwd, mode.colour ?? false);
+  const differences: string[] = [];
+  const stdout = firstDifference(expected.stdout, actual.stdout);
+  const stderr = firstDifference(expected.stderr, actual.stderr);
+
+  if (stdout !== undefined) differences.push(`stdout: ${stdout}`);
+
+  if (stderr !== undefined) differences.push(`stderr: ${stderr}`);
+
+  if (expected.exit !== actual.exit) {
+    differences.push(`exit: ts ${expected.exit}, blood ${actual.exit}`);
+  }
+
+  return differences;
+}
+
 let mismatches = 0;
 
-for (const directory of positionals) {
-  for (const mode of modes) {
-    const argv = ["stack", directory, ...mode.flags];
-    const expected = run(builds.ts, argv, mode.colour);
-    const actual = run(builds.blood, argv, mode.colour);
-    const differences: string[] = [];
-    const stdout = firstDifference(expected.stdout, actual.stdout);
-    const stderr = firstDifference(expected.stderr, actual.stderr);
+for (const directory of positionals.map((path) => resolve(path))) {
+  for (const mode of chosen.modes) {
+    let differences = compare(directory, mode);
 
-    if (stdout !== undefined) differences.push(`stdout: ${stdout}`);
-
-    if (stderr !== undefined) differences.push(`stderr: ${stderr}`);
-
-    if (expected.exit !== actual.exit) {
-      differences.push(`exit: ts ${expected.exit}, blood ${actual.exit}`);
-    }
+    if (differences.length > 0) differences = compare(directory, mode);
 
     if (differences.length === 0) continue;
 
     mismatches += 1;
-    console.log(`MISMATCH ${directory} ${mode.name}`);
+    console.log(
+      `MISMATCH ${directory} ${mode.flags.join(" ")}${mode.colour ? " (terminal)" : ""}`,
+    );
 
     for (const difference of differences) console.log(`    ${difference}`);
   }
 }
 
 console.log(
-  `${positionals.length} directories, ${positionals.length * modes.length} runs, ${mismatches} mismatches`,
+  `${positionals.length} directories, ${positionals.length * chosen.modes.length} runs, ${mismatches} mismatches`,
 );
 
 process.exit(mismatches === 0 ? 0 : 1);
