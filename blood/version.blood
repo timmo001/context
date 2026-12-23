@@ -2,4 +2,4 @@ namespace context
 
 /// The release's version, and the only place it's set. The packaging scripts and the release
 /// workflow read this line.
-pub const VERSION: str = "1.2.2"
+pub const VERSION: str = "2.0.0"
