@@ -226,8 +226,8 @@ pub fn error_messages(s: [u8]) -> str fails { Unexpected } {
 }
 
 /// One `gh api graphql` call: its response's bytes.
-priv fn graphql(runner: Runner, host: str, document: str, fields: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { LookupError } {
-    let args: Vec<str> = ["api", "graphql", "--hostname=$host", "-f", "query=$document"]
+priv fn graphql(runner: Runner, document: str, fields: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { LookupError } {
+    let args: Vec<str> = ["api", "graphql", "--hostname=github.com", "-f", "query=$document"]
     for field in fields { args.push(field.clone()) }
     let ran = context.lib.run_bounded("gh", args, runner.cwd, RESPONSE_BYTES, runner.timeout_ms)
     match move ran {
@@ -279,19 +279,16 @@ pub fn parse_page(body: Vec<u8>) -> Page fails { Unexpected } {
 }
 
 struct Repository {
-    host: str,
     owner: str,
     name: str,
 }
 
-/// `[HOST/]OWNER/REPO` in its parts.
+/// `OWNER/REPO` in its parts.
 priv fn split_repository(repository: str) -> Repository {
     let parts = repository.split("/")
-    let n = parts.len()
-    let owner: str = if n >= 2 { parts[n - 2].clone() } else { repository.clone() }
-    let name: str = if n >= 2 { parts[n - 1].clone() } else { "" }
-    let host: str = if n == 3 { parts[0].clone() } else { "github.com" }
-    Repository { host, owner, name }
+    let owner = parts[0].clone()
+    let name: str = if parts.len() > 1 { parts[1].clone() } else { "" }
+    Repository { owner, name }
 }
 
 /// The branch's pull requests, newest first. Every page is read before any node is decoded.
@@ -306,7 +303,7 @@ priv fn search(runner: Runner, repository: str, branch: str) -> Vec<Found> needs
             fields.push("-f")
             fields.push("after=$after")
         }
-        let response = graphql(runner, repo.host, SEARCH_QUERY, fields)?
+        let response = graphql(runner, SEARCH_QUERY, fields)?
         try {
             let page = parse_page(response)?
             count += page.nodes.len()
@@ -421,7 +418,7 @@ pub fn parse_checks(s: [u8]) -> std.bytes.Bytes fails { Unexpected } {
 priv fn checks_of(runner: Runner, repository: str, number: str) -> std.bytes.Bytes needs { std.sys.Process } fails { LookupError } {
     let repo = split_repository(repository)
     let fields: Vec<str> = ["-f", "owner=${repo.owner}", "-f", "name=${repo.name}", "-F", "number=$number"]
-    let response = graphql(runner, repo.host, CHECKS_QUERY, fields)?
+    let response = graphql(runner, CHECKS_QUERY, fields)?
     try { parse_checks(response.view_of())? } catch {
         Unexpected { .. } => fail unexpected(),
     }
@@ -511,7 +508,7 @@ priv fn reviews_of(found: Vec<PullRequestReview>, mut truncations: Vec<Truncatio
     reviews
 }
 
-/// The repository a pull request's own URL names.
+/// The repository a pull request's own URL names, when it is on github.com.
 priv fn repository_from_url(url: [u8]) -> Option<str> {
     try {
         let parsed = std.url.parse_bytes(url)?
@@ -522,8 +519,8 @@ priv fn repository_from_url(url: [u8]) -> Option<str> {
         if parts.len() < 2 { return .None }
         let owner = parts[0].clone()
         let name = parts[1].clone()
-        let host = parsed.host.clone()
-        .Some(if host == "github.com" { "$owner/$name" } else { "$host/$owner/$name" })
+        if parsed.host != "github.com" { return .None }
+        .Some("$owner/$name")
     } catch {
         std.Malformed { .. } => .None,
     }

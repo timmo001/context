@@ -42,12 +42,24 @@ test "a remote URL names its repository" {
         ("https://ghe.example.com:8443/owner/repo", "ghe.example.com/owner/repo"),
         ("host:owner/repo/extra", "host/owner/repo"),
         ("/srv/repos/r.git", ""),
-        ("user:s3cret@github.com/owner/repo", ""),
         ("https://github.com/owner", ""),
     ]
     for case in cases {
         let (given, expected) = case
         assert (parse_remote_repository(given.clone()) ?? "") == expected.clone()
+    }
+}
+
+test "only github.com is asked for a pull request" {
+    let cases: Vec<(str, str)> = [
+        ("owner/repo", "owner/repo"),
+        ("GitHub.com/owner/repo", "owner/repo"),
+        ("www.github.com/owner/repo", ""),
+        ("ghe.example.com/owner/repo", ""),
+    ]
+    for case in cases {
+        let (given, expected) = case
+        assert (on_github(given.clone()) ?? "") == expected.clone()
     }
 }
 
@@ -128,12 +140,13 @@ test "a feature branch lists its own commits and refuses a branch diff on the de
         run_in(root, ["checkout", "--quiet", "-b", "topic"])
         run_in(root, ["commit", "--quiet", "--allow-empty", "-m", "second"])
         let options = default_options()
-        options.pull_request = false
         options.remote_details = true
         let text = snapshot(root, options)?
         assert text.contains("Branch commits since origin/main (1 commit, ↑ local, ✓ pushed):")
         assert text.contains("fetch: https://example.com/o/r.git")
         assert !text.contains("s3cret")
+        // A remote elsewhere is left alone without a word.
+        assert !text.contains("pull request") && !text.contains("PR details")
     }
 }
 

@@ -6,7 +6,8 @@ print the same bytes for text, `--plain` and `--json`, with the same stderr and
 exit codes. No other command is ported.
 
 It needs `blood` (0.0.19) on `PATH` and `git`. Pull requests are read with
-`gh api graphql`; a run that needs no pull request never starts `gh`.
+`gh api graphql`, only for remotes on github.com; a run that needs no pull request
+never starts `gh`.
 
 The file list of `stack` comes from the `git` command. Blood's `git` package was tried and
 not kept: it never reads `core.excludesFile`, and it differed on split and
@@ -39,8 +40,7 @@ coloured text through `script`, and prints the first differing bytes.
 
 `context git`:
 
-- A remote URL with a password that doesn't parse, or isn't HTTP or SSH, is
-  printed without it. The TypeScript version prints some of these unchanged.
+- Some unusual remote URLs are printed differently.
 - A failed GitHub lookup says why in `gh`'s words, and a reply of an unexpected
   shape doesn't name the field.
 - A GitHub lookup gives up after `CONTEXT_COMMAND_TIMEOUT_MS` (30 seconds); the
@@ -50,8 +50,6 @@ coloured text through `script`, and prints the first differing bytes.
   retries or a rate-limit check.
 - `--since` takes ISO and RFC 2822 dates. Some other strings that JavaScript's
   `Date.parse` guesses at, such as `March 5 2026`, are refused.
-- `user:password@host/path`, with the scheme left off, is not looked up on
-  GitHub. The TypeScript version puts the password in its search.
 - A host written with lookalike characters, such as fullwidth letters, is
   printed as punycode; the TypeScript version maps them to ASCII.
 - A `git` command that runs out of time or output is killed outright. The

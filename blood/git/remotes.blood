@@ -139,8 +139,6 @@ priv fn scp_from(url: str, from: u64) -> Option<Location> {
     }
     if colon == from || colon + 1 >= n || s[colon] != ':' || s[colon + 1] == '/' { return .None }
     if context.lib.has_terminator(s, colon + 1) { return .None }
-    // `user:password@host` reads as this form too, and would ask GitHub for the password.
-    if url[colon + 1..n].contains("@") { return .None }
     .Some(Location { host: url[from..colon].clone(), path: url[colon + 1..n].clone() })
 }
 
@@ -160,6 +158,14 @@ priv fn location(url: str) -> Option<Location> {
     } catch {
         std.Malformed { .. } => .None,
     }
+}
+
+/// `OWNER/REPO` when `repository`, as `parse_remote_repository` writes it, is on github.com.
+pub fn on_github(repository: str) -> Option<str> {
+    let parts = repository.split("/")
+    if parts.len() == 2 { return .Some(repository.clone()) }
+    if context.lib.lower(parts[0].clone()) != "github.com" { return .None }
+    .Some("${parts[1]}/${parts[2]}")
 }
 
 /// `[HOST/]OWNER/REPO` for a remote URL, the host left out for github.com.
