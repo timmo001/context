@@ -196,6 +196,19 @@ test "declared dependencies are authoritative" {
     }
 }
 
+test "a requirements file's name can hold any characters between its ends" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer discard(move dir)
+        let root = dir.path()
+        write(root, "requirementsİ.txt", "flask\n")?
+        write(root, "requirementsı.txt", "django\n")?
+        let data = scan_defaults(root)
+        assert manifests_of(data, "python").len() == 2
+        assert framework_names(data) == "Django,Flask"
+    }
+}
+
 test "a manifest that doesn't parse warns once" {
     provide { std.sys.Host } {
         let dir = repository()?

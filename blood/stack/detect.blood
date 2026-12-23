@@ -287,11 +287,9 @@ priv fn count_language(mut walk: Walk, language: str, path: str) {
 }
 
 priv fn requirements_file(name: str) -> bool {
-    let lowered = std.text.lower(name)
-    // The match folds ASCII case only, so no other character may stand in for one.
+    // The original's match folds ASCII case only, and `.` stops at a line terminator.
     let s: [u8] = name
-    let low: [u8] = lowered
-    if s.len() < 16 || low.len() != s.len() || context.lib.has_terminator(s, 0) { return false }
+    if s.len() < 16 || context.lib.has_terminator(s, 0) { return false }
     std.bytes.eq_ignore_ascii_case(s, 0, 12, "requirements") && std.bytes.eq_ignore_ascii_case(s, s.len() - 4, s.len(), ".txt")
 }
 
