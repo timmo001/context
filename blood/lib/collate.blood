@@ -1,9 +1,9 @@
 /// `String.prototype.localeCompare` under ICU's root collation: punctuation, then digits, then
 /// letters, with accents deciding only between equal letters and case only after that.
 ///
-/// Printable and control ASCII is exact. Beyond it, Latin-1 and Latin Extended-A letters sort
-/// with their base letter, other letters keep code point order after `z`, and other punctuation
-/// and symbols keep code point order before `$`.
+/// ASCII is exact. Beyond it this covers accented Latin, the common ligatures and punctuation,
+/// and compatibility forms. Other letters keep code point order after `z`, and other symbols
+/// keep code point order before `$`.
 namespace context.lib
 
 /// ASCII punctuation and symbols in collation order.
@@ -25,6 +25,19 @@ priv const GROUP_LETTER: u64 = 7
 priv const GROUP_OTHER: u64 = 8
 priv const GROUP_LAST: u64 = 9
 
+// Currency signs sit either side of `$`.
+priv const AFTER_DOLLAR: u64 = 1 << 31
+
+// Secondary weights above every accent: `æ` sorts after any accented `ae`.
+priv const SECONDARY_JOINED: u32 = 1000
+priv const SECONDARY_QUOTE: u32 = 1001
+// A stroke through `o` sorts among the accents; through `l`, `d` or `h`, after them.
+priv const SECONDARY_SLASH: u32 = 115
+
+// Tertiary weights: case, and whether the character only looks like another.
+priv const COMPATIBLE: u8 = 1
+priv const UPPER: u8 = 2
+
 /// One string's weights at the three levels that are compared in turn.
 priv struct Weights {
     primary: Vec<u64>,
@@ -43,42 +56,168 @@ priv fn add(mut w: Weights, primary: u64, tertiary: u8) {
 priv fn add_letter(mut w: Weights, letter: u8, variant: u64) {
     let upper = letter >= 'A' && letter <= 'Z'
     let index = if upper { letter - 'A' } else { letter - 'a' }
-    add(mut w, weight(GROUP_LETTER, index.to_u64() * 8 + variant), if upper { 1 } else { 0 })
+    add(mut w, weight(GROUP_LETTER, index.to_u64() * 8 + variant), if upper { UPPER } else { 0 })
+}
+
+/// A punctuation character's weight. `after` orders the non-ASCII marks that follow it.
+priv fn punctuation(b: u8, after: u32) -> Option<u64> {
+    let order: [u8] = PUNCTUATION
+    let at = std.bytes.find_byte(order, 0, order.len(), b)
+    if at >= order.len() { return .None }
+    let group = if b == '$' { GROUP_CURRENCY } else { GROUP_PUNCTUATION }
+    .Some(weight(group, (at << 24) | after.to_u64()))
 }
 
 priv fn add_ascii(mut w: Weights, b: u8) {
     if b >= '0' && b <= '9' {
         add(mut w, weight(GROUP_DIGIT, b.to_u64()), 0)
-        return
-    }
-    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
+    } else if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') {
         add_letter(mut w, b, 0)
-        return
-    }
-    let order: [u8] = PUNCTUATION
-    let at = std.bytes.find_byte(order, 0, order.len(), b)
-    // The other control characters carry no weight at all.
-    if at < order.len() {
-        let group = if b == '$' { GROUP_CURRENCY } else { GROUP_PUNCTUATION }
-        add(mut w, weight(group, at * 2), 0)
+    } else if punctuation(b, 0) is .Some(primary) {
+        // The control characters that aren't listed carry no weight at all.
+        add(mut w, primary, 0)
     }
 }
 
 priv fn mark_rank(c: u32) -> u32 {
     for i in 0..MARKS.len() {
-        if MARKS[i] == c { return i.to_u32() + 2 }
+        if MARKS[i] == c { return (i.to_u32() + 2) * 10 }
     }
-    c - 0x300 + 20
+    (c - 0x300 + 20) * 10
+}
+
+/// The base letter of a struck-through one, and the stroke's secondary weight.
+priv fn struck(c: u32) -> Option<(u8, u32)> {
+    match c {
+        0xD8 => .Some(('O', SECONDARY_SLASH)),
+        0xF8 => .Some(('o', SECONDARY_SLASH)),
+        0x141 => .Some(('L', 150)),
+        0x142 => .Some(('l', 150)),
+        0x110 => .Some(('D', 151)),
+        0x111 => .Some(('d', 151)),
+        0xD0 => .Some(('D', 152)),
+        0xF0 => .Some(('d', 152)),
+        0x126 => .Some(('H', 150)),
+        0x127 => .Some(('h', 150)),
+        _ => .None,
+    }
 }
 
 priv fn is_ignorable(c: u32) -> bool {
-    (c >= 0x80 && c <= 0x9F) || c == 0xAD || c == 0x34F || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
+    (c >= 0x80 && c <= 0x9F && c != 0x85) || c == 0xAD || c == 0x34F || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || (c >= 0xFE00 && c <= 0xFE0F) || c == 0xFEFF
+}
+
+/// The ASCII punctuation that a common non-ASCII mark sorts straight after, and its place among
+/// the marks that follow the same one.
+priv fn follows(c: u32) -> Option<(u8, u32)> {
+    if c >= 0x2010 && c <= 0x2015 { return .Some(('-', c)) }
+    match c {
+        0x85 => .Some(('\r', c)),
+        0x2017 => .Some(('_', c)),
+        0x3001 => .Some((',', c)),
+        0xBF => .Some(('?', c)),
+        0xA1 => .Some(('!', c)),
+        0xB7 | 0x3002 => .Some(('.', c)),
+        0x2039 | 0x203A => .Some(('\'', c)),
+        0xAB | 0xBB => .Some(('"', c)),
+        0xA7 | 0xB6 | 0x2016 | 0x300C | 0x300D => .Some(('}', c)),
+        0x2030 => .Some(('%', 1)),
+        0x2020 => .Some(('%', 2)),
+        0x2021 => .Some(('%', 3)),
+        0x2022 => .Some(('%', 4)),
+        0x2032 => .Some(('%', 5)),
+        0x2033 => .Some(('%', 6)),
+        0xB4 => .Some(('`', c)),
+        0xAF => .Some(('^', 1)),
+        0xA8 => .Some(('^', 2)),
+        0xB8 => .Some(('^', 3)),
+        0xB0 => .Some(('^', 4)),
+        0xA9 => .Some(('^', 5)),
+        0xAE => .Some(('^', 6)),
+        0x2190 => .Some(('^', 7)),
+        0x2192 => .Some(('^', 8)),
+        0xB1 => .Some(('+', 1)),
+        0xF7 => .Some(('+', 2)),
+        0xD7 => .Some(('+', 3)),
+        0xAC => .Some(('>', c)),
+        0xA6 => .Some(('|', c)),
+        _ => .None,
+    }
+}
+
+/// Letters written as one character that sort as two.
+priv fn joined(c: u32) -> Option<str> {
+    let letters: str = match c {
+        0xC6 => "AE",
+        0xE6 => "ae",
+        0x152 => "OE",
+        0x153 => "oe",
+        0x1E9E => "SS",
+        0xDF => "ss",
+        _ => return .None,
+    }
+    .Some(letters)
+}
+
+/// The ASCII a compatibility character looks like.
+priv fn lookalike(c: u32) -> Option<str> {
+    let letters: str = match c {
+        0x132 => "IJ",
+        0x133 => "ij",
+        0x1C4 | 0x1F1 => "DZ",
+        0x1C5 | 0x1F2 => "Dz",
+        0x1C6 | 0x1F3 => "dz",
+        0x1C7 => "LJ",
+        0x1C8 => "Lj",
+        0x1C9 => "lj",
+        0x1CA => "NJ",
+        0x1CB => "Nj",
+        0x1CC => "nj",
+        0xFB00 => "ff",
+        0xFB01 => "fi",
+        0xFB02 => "fl",
+        0xFB03 => "ffi",
+        0xFB04 => "ffl",
+        0xFB05 | 0xFB06 => "st",
+        0x17F => "s",
+        0xAA => "a",
+        0xBA => "o",
+        0xB9 => "1",
+        0xB2 => "2",
+        0xB3 => "3",
+        0x2026 => "...",
+        _ => return .None,
+    }
+    .Some(letters)
+}
+
+priv fn add_lookalike(mut w: Weights, letters: str) {
+    let from = w.tertiary.len()
+    for i in 0..letters.len() { add_ascii(mut w, letters.byte(i)) }
+    for i in from..w.tertiary.len() { w.tertiary[i] += COMPATIBLE }
+}
+
+/// Letters that sort as their own, straight after an ASCII one.
+priv fn after_letter(c: u32) -> Option<u8> {
+    match c {
+        0x131 => .Some('i'),
+        0x14A => .Some('N'),
+        0x14B => .Some('n'),
+        0x166 => .Some('T'),
+        0x167 => .Some('t'),
+        0x192 => .Some('f'),
+        0x259 => .Some('e'),
+        _ => .None,
+    }
 }
 
 priv fn add_wide(mut w: Weights, c: u32) {
-    if c == 0x85 {
-        let order: [u8] = PUNCTUATION
-        add(mut w, weight(GROUP_PUNCTUATION, std.bytes.find_byte(order, 0, order.len(), '\r') * 2 + 1), 0)
+    if after_letter(c) is .Some(letter) {
+        add_letter(mut w, letter, 1)
+        return
+    }
+    if follows(c) is .Some(found) {
+        if punctuation(found.0, found.1) is .Some(primary) { add(mut w, primary, 0) }
         return
     }
     if is_ignorable(c) { return }
@@ -87,8 +226,37 @@ priv fn add_wide(mut w: Weights, c: u32) {
         return
     }
     if c == 0xA0 || (c >= 0x2000 && c <= 0x200A) {
-        let order: [u8] = PUNCTUATION
-        add(mut w, weight(GROUP_PUNCTUATION, std.bytes.find_byte(order, 0, order.len(), ' ') * 2), 1)
+        add_lookalike(mut w, " ")
+        return
+    }
+    // Curly quotes are the straight ones with a difference of their own.
+    if c >= 0x2018 && c <= 0x201E && c != 0x201B {
+        add_ascii(mut w, if c < 0x201B { '\'' } else { '"' })
+        w.secondary.push(SECONDARY_QUOTE + (c & 3))
+        return
+    }
+    if joined(c) is .Some(letters) {
+        add_ascii(mut w, letters.byte(0))
+        w.secondary.push(SECONDARY_JOINED)
+        add_ascii(mut w, letters.byte(1))
+        return
+    }
+    if lookalike(c) is .Some(letters) {
+        add_lookalike(mut w, letters)
+        return
+    }
+    // Fullwidth forms, and the mathematical alphabets.
+    if c >= 0xFF01 && c <= 0xFF5E {
+        let from = w.tertiary.len()
+        add_ascii(mut w, (c - 0xFEE0).to_u8())
+        for i in from..w.tertiary.len() { w.tertiary[i] += COMPATIBLE }
+        return
+    }
+    if c >= 0x1D400 && c <= 0x1D6A3 {
+        let letter = ((c - 0x1D400) % 52).to_u8()
+        let from = w.tertiary.len()
+        add_letter(mut w, if letter < 26 { 'A' + letter } else { 'a' + (letter - 26) }, 0)
+        for i in from..w.tertiary.len() { w.tertiary[i] += COMPATIBLE }
         return
     }
     if c >= 0xC0 && c <= 0x17F {
@@ -96,55 +264,46 @@ priv fn add_wide(mut w: Weights, c: u32) {
         let base = BASES.byte(at)
         if base != '.' {
             add_letter(mut w, base, 0)
-            w.secondary.push((ACCENTS.byte(at) - 'a').to_u32() + 2)
+            w.secondary.push(((ACCENTS.byte(at) - 'a').to_u32() + 2) * 10)
             return
         }
     }
-    if c == 0xDF {
-        add_letter(mut w, 's', 0)
-        w.secondary.push(40)
-        add_letter(mut w, 's', 0)
+    // Signs that are the same as another character.
+    let same: u32 = if c == 0x2126 { 0x3A9 } else { c }
+    if c == 0x212A || c == 0x212B {
+        add_letter(mut w, if c == 0x212B { 'A' } else { 'K' }, 0)
+        if c == 0x212B { w.secondary.push(mark_rank(0x30A)) }
         return
     }
-    if c == 0xE6 || c == 0xC6 {
-        add(mut w, weight(GROUP_LETTER, 1), if c == 0xC6 { 1 } else { 0 })
+    if struck(c) is .Some(found) {
+        add_letter(mut w, found.0, 0)
+        w.secondary.push(found.1)
         return
     }
-    if c == 0x111 || c == 0x110 {
-        add(mut w, weight(GROUP_LETTER, 3 * 8 + 1), if c == 0x110 { 1 } else { 0 })
+    if c == 0xA4 || c == 0xA2 {
+        add(mut w, weight(GROUP_CURRENCY, if c == 0xA4 { 1 } else { 2 }), 0)
         return
     }
-    if c == 0xF0 || c == 0xD0 {
-        add(mut w, weight(GROUP_LETTER, 3 * 8 + 2), if c == 0xD0 { 1 } else { 0 })
-        return
-    }
-    if c == 0x142 || c == 0x141 {
-        add(mut w, weight(GROUP_LETTER, 11 * 8 + 1), if c == 0x141 { 1 } else { 0 })
-        return
-    }
-    if c == 0xF8 || c == 0xD8 {
-        add(mut w, weight(GROUP_LETTER, 14 * 8 + 1), if c == 0xD8 { 1 } else { 0 })
-        return
-    }
-    if c >= 0x20A0 && c <= 0x20CF {
-        add(mut w, weight(GROUP_CURRENCY, c.to_u64() * 2 + 1000), 0)
+    if c == 0xA3 || c == 0xA5 || (c >= 0x20A0 && c <= 0x20CF) {
+        add(mut w, weight(GROUP_CURRENCY, AFTER_DOLLAR | c.to_u64()), 0)
         return
     }
     if c == 0xFFFD {
         add(mut w, weight(GROUP_LAST, 0), 0)
         return
     }
-    if (c >= 0xA1 && c <= 0xBF) || c == 0xD7 || c == 0xF7 || (c >= 0x2010 && c <= 0x2BFF) || (c >= 0x3000 && c <= 0x303F) || c >= 0x1F000 && c < 0x20000 {
+    if (c >= 0xA1 && c <= 0xBF) || (c >= 0x2010 && c <= 0x2BFF) || (c >= 0x3000 && c <= 0x303F) || c >= 0x1F000 && c < 0x20000 {
         add(mut w, weight(GROUP_SYMBOL, c.to_u64()), 0)
         return
     }
     let owned = ""
-    std.text.push_char(mut owned, std.text.Char.check(c) ?? std.text.Char(0xFFFD))
+    std.text.push_char(mut owned, std.text.Char.check(same) ?? std.text.Char(0xFFFD))
     let folded = std.text.lower(owned)
     let small = std.text.decode_char(folded, 0).c
-    let group = if c == 0xFE || c == 0xDE { GROUP_OTHER - 1 } else { GROUP_OTHER }
-    let value = if group == GROUP_OTHER { small.to_u64() } else { 26 * 8 }
-    add(mut w, weight(group, value), if small == c { 0 } else { 1 })
+    let thorn = c == 0xFE || c == 0xDE
+    let group = if thorn { GROUP_OTHER - 1 } else { GROUP_OTHER }
+    let value: u64 = if thorn { 26 * 8 } else { small.to_u64() }
+    add(mut w, weight(group, value), if small == same { 0 } else { UPPER })
 }
 
 priv fn weights(s: [u8]) -> Weights {

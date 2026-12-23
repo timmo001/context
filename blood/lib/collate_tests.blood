@@ -1,0 +1,21 @@
+/// Expected orders from Bun 1.4.5's `localeCompare`.
+namespace context.lib
+
+priv fn assert_order(expected: [str]) needs { std.test.Asserts } {
+    let sorted: Vec<str> = Vec.new()
+    for i in 0..expected.len() { sorted.push(expected[expected.len() - 1 - i].clone()) }
+    sorted.sort_by({ (a: str, b: str) -> Ordering => locale_cmp(a, b) })
+    for i in 0..expected.len() { std.test.assert_eq("position ${i}", sorted[i], expected[i]) }
+}
+
+test "printable ASCII sorts as localeCompare does" {
+    assert_order([" ", "_", "-", ",", ";", ":", "!", "?", ".", "'", "\"", "(", ")", "[", "]", "{", "}", "@", "*", "/", "\\", "&", "#", "%", "`", "^", "+", "<", "=", ">", "|", "~", "$$", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "A", "b", "B", "c", "C", "d", "D", "e", "E", "f", "F", "g", "G", "h", "H", "i", "I", "j", "J", "k", "K", "l", "L", "m", "M", "n", "N", "o", "O", "p", "P", "q", "Q", "r", "R", "s", "S", "t", "T", "u", "U", "v", "V", "w", "W", "x", "X", "y", "Y", "z", "Z"])
+}
+
+test "paths sort as localeCompare does" {
+    assert_order(["_x", "-x", ".agents/skills", ".claude", ".github", ".github/workflows", ".scripts/linux", ".vscode", "[b]", "@s", "~t", "$$d", "a_b", "a-b", "a.b", "a/B", "A/b", "a1", "a10", "a2", "ab", "aB", "Ab", "AB", "docs", "docs/public", "docs/scripts", "docs/src", "docs/stacks", "opencode-plugin", "opencode-plugin/src", "packages-app", "packages/app", "packages/App", "packages/effect-context", "skills/context-cli", "skills/context-mcp", "src", "Src", "src-lib", "src/agent", "src/cli", "src/git", "src/lib", "src/mcp", "src/stack", "test", "test/cli", "test/git", "test/helpers", "test/mcp", "test/services", "test/stack", "tests"])
+}
+
+test "characters beyond ASCII sort as localeCompare does" {
+    assert_order(["–", "—", "…", "·", "'", "’", "\"", "“", "«", "°", "©", "×", "😀", "£", "€", "a", "å", "ae", "áe", "æ", "af", "d", "đ", "ǅ", "e", "é", "É", "ea", "eá", "éa", "f", "fi", "ﬁ", "i", "İ", "ı", "l", "ł", "n", "ñ", "o", "ø", "ss", "ß", "st", "z", "þ", "α", "я", "Я", "中", "日本"])
+}
