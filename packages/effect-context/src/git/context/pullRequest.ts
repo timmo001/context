@@ -362,17 +362,15 @@ const prViewFields = [
   "reviews",
 ] as const;
 
-/** `[HOST/]OWNER/REPO` for a pull request URL, as gh's `--repo` expects. */
+/** `OWNER/REPO` for a github.com pull request URL, or `null` for any other. */
 function repositoryFromUrl(url: string): string | null {
   try {
     const parsed = new URL(url);
     const [owner, name] = parsed.pathname.split("/").filter(Boolean);
 
-    if (!owner || !name) return null;
-
-    return parsed.hostname === "github.com"
+    return parsed.hostname === "github.com" && owner && name
       ? `${owner}/${name}`
-      : `${parsed.hostname}/${owner}/${name}`;
+      : null;
   } catch {
     return null;
   }
@@ -389,7 +387,7 @@ function renderChecks(checks: PullRequest.ChecksResult): string {
 
 /** The repository and branch whose pull request {@link collectPullRequest} reads. */
 export interface PullRequestTarget {
-  /** `[HOST/]OWNER/REPO` of the default remote. */
+  /** `OWNER/REPO` of the default remote, on github.com. */
   readonly repository: string;
   readonly branch: string;
 }
