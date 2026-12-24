@@ -314,8 +314,8 @@ Canonical syntax (`v0.0.17`+) uses brace closures and arrow types; unambiguous l
   use normal closure lowering rather than forced splicing. Struct literals (`Thing { a, b }`,
   `.{ a, b }`) have no depth-0 `=>`, so they stay distinct; a newline before `{` does not attach a
   trailing closure. Inside `if`, `while`, `match`, and `for` headers, parenthesize the callback or
-  call (`if xs.any({ x => x > 0 }) { ... }` or `if (xs.any { x => x > 0 }) { ... }`; `if`, `while`,
-  and `for` emit a targeted `syntax_error` hint — see `traps.md`).
+  call (`if xs.any({ x => x > 0 }) { ... }` or `if (xs.any { x => x > 0 }) { ... }`; each header
+  emits a targeted `syntax_error` hint; see `traps.md`).
 - **Zero-argument closures:** Prefer `retry() { refresh() }` (or `retry() {}`) for trailing calls;
   paren-free `retry { => refresh() }` also parses, and `{ => refresh() }` is required in argument
   position (`schedule({ => refresh() })`). `{ refresh() }` stays an ordinary eager block, and bare
