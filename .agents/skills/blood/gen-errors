@@ -217,7 +217,7 @@ BEGIN {
     fix["blanket_impl"] = "write a helper `fn Trait.helper<T: Bound>(x: T)` or a default trait method; `impl<T> Trait for Vec<T>` keeps a head and is fine"
     when["privacy_violation"] = "code outside a type's package, namespace or realm constructs, matches or calls a `priv` or `linear` sealed member"
     fix["privacy_violation"] = "use a `pub` constructor or helper in the type's own home namespace"
-    when["sealed_field_read"] = "a read of a sealed field from outside the type's realm"
+    when["sealed_field_read"] = "a private field read without the declaring package's authority or the std/compiler bridge"
     fix["sealed_field_read"] = "read it through a `pub` method in the type's namespace"
     when["dbg_in_external"] = "an external dependency calls `dbg` or `std.dbg`"
     fix["dbg_in_external"] = "remove the debug call, or accept `needs { std.Log }` and log through `std.Log`"
