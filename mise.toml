@@ -27,13 +27,16 @@ run = "blood build context.main -o ../dist/context --release"
 
 [tasks.typecheck]
 description = "Type-check the tests and the OpenCode plugin"
-depends = ["install"]
+depends = ["install", "plugin:install"]
 run = [
   "bun ./node_modules/typescript/bin/tsc --noEmit",
-  # The OpenCode plugin pins OpenCode's Effect, so it has its own install.
-  "bun install --cwd opencode-plugin --frozen-lockfile",
   "bun ./node_modules/typescript/bin/tsc -p opencode-plugin",
 ]
+
+[tasks."plugin:install"]
+description = "Install the OpenCode plugin's dependencies"
+# The OpenCode plugin pins OpenCode's Effect, so it has its own install.
+run = "bun install --cwd opencode-plugin --frozen-lockfile"
 
 [tasks.test]
 description = "Run context tests"
@@ -42,8 +45,9 @@ run = "bun test"
 
 [tasks.lint]
 description = "Lint source with Oxlint"
-# Type-aware linting reads docs/tsconfig.json, which extends astro's tsconfig from the docs dependencies.
-depends = ["install", "docs:install"]
+# Type-aware linting reads docs/tsconfig.json, which extends astro's tsconfig from the docs dependencies,
+# and opencode-plugin/'s types, which need its own install.
+depends = ["install", "docs:install", "plugin:install"]
 run = "bun run lint"
 
 [tasks.format]
