@@ -99,7 +99,7 @@ jobs:
 
       # mise.lock pins Blood's archive and checksum for both architectures.
       - name: Install Blood
-        uses: jdx/mise-action@ea69a564b0fc6275e517b0f8e00bb1c5cb3cbedd # v5.6.1
+        uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
           install_args: github:anomalyco/blood
           cache: false
@@ -177,7 +177,7 @@ jobs:
           sha256sum --check --strict SHA256SUMS
 
       - name: Attest release files
-        uses: timmo001/workflows/.github/actions/attest-release-assets@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
+        uses: timmo001/workflows/.github/actions/attest-release-assets@637dc264365ccb89a21275deb5c95f12d08e4ccf # 20261223.1
         with:
           subject-patterns: |
             .release-assets/*-linux-x86_64.tar.gz
@@ -211,7 +211,7 @@ jobs:
           ref: ${{ env.RELEASE_VERSION }}
 
       - name: Render PKGBUILD
-        uses: timmo001/workflows/.github/actions/prepare-arch-bin@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
+        uses: timmo001/workflows/.github/actions/prepare-arch-bin@637dc264365ccb89a21275deb5c95f12d08e4ccf # 20261223.1
         with:
           releaseVersion: ${{ env.RELEASE_VERSION }}
           packageName: context
@@ -231,7 +231,7 @@ jobs:
   arch-bin:
     name: Arch package (context-bin)
     needs: prepare-arch-bin
-    uses: timmo001/workflows/.github/workflows/build-arch-package.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
+    uses: timmo001/workflows/.github/workflows/build-arch-package.yml@637dc264365ccb89a21275deb5c95f12d08e4ccf # 20261223.1
     with:
       package-name: context-bin
       package-files-artifact-name: arch-context-bin-${{ github.run_id }}-${{ github.run_attempt }}
@@ -246,7 +246,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: timmo001/workflows/.github/workflows/attach-release-arch-package.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
+    uses: timmo001/workflows/.github/workflows/attach-release-arch-package.yml@637dc264365ccb89a21275deb5c95f12d08e4ccf # 20261223.1
     with:
       artifact-name: ${{ needs.arch-bin.outputs.artifact-name }}
       release-tag: >-
@@ -256,7 +256,7 @@ jobs:
   publish-aur:
     name: Publish AUR (context-bin)
     needs: prepare-arch-bin
-    uses: timmo001/workflows/.github/workflows/publish-aur.yml@ec83ce0c29daba5e0b7beac14cf27ec2f2b814ec # 20261215.0
+    uses: timmo001/workflows/.github/workflows/publish-aur.yml@637dc264365ccb89a21275deb5c95f12d08e4ccf # 20261223.1
     with:
       package-name: context-bin
       artifact-name: arch-context-bin-${{ github.run_id }}-${{ github.run_attempt }}
