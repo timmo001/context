@@ -17,7 +17,7 @@ Run the checks from `AGENTS.md` before committing.
 
 Keep `epoch=1` in `PKGBUILD.bin`. Releases used `YYYYMMDD.N` tags before 1.0.0, and without the epoch pacman sees semver as a downgrade.
 
-Releasing is a public publish you can't undo. Commit, push and create the release only when the user asks, and use their chosen version.
+Pick the next version from the latest release: a breaking change raises the major, a feature the minor, a fix the patch. A breaking release, one that makes people change their setup, is agreed with the maintainer first.
 
 ## Release builds
 
