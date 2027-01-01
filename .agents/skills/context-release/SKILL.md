@@ -25,7 +25,14 @@ The build sets `BLOOD_CPU=generic BLOOD_NO_RELR=1`, and `blood-dev release-check
 
 ## Updating Blood
 
-Update these together: `mise.toml` and `mise.lock`, `blood/package.lock` (`blood pkg lock`), and `_bloodver` with both checksums in `.scripts/linux/PKGBUILD`.
+No updater can move every copy of the version, so update it by hand, as `renovate.json` says:
+
+1. Set it in `mise.toml`, then run `mise lock`.
+2. Run `blood pkg update` in `blood/`, which moves `blood/package.lock`.
+3. Run `blood rewrite --to <new> --from <old>`. It only previews until you add `--apply`.
+4. Set `_bloodver` and both checksums in `.scripts/linux/PKGBUILD`.
+
+Read the breaking notes of each Blood release in between. The change to permission errors in 0.0.24 got past the compiler and the tests.
 
 ## Release notes
 
