@@ -7,7 +7,7 @@ priv fn listed(names: Vec<str>) -> str { std.text.join(names, ",") }
 test "package.json: a replaced over-large number doesn't fail the file" {
     let found = try parse_package_json("{\"dependencies\":{\"a\":1e999,\"a\":\"1\"},\"packageManager\":{\"b\":{\"c\":1e999,\"c\":0}}}")
     match found {
-        .Ok(package) => assert listed(package.dependency_names.clone()) == "a",
+        .Ok(package) => assert listed(package.dependency_names) == "a",
         .Err(_) => assert false,
     }
     let kept = try parse_package_json("{\"dependencies\":{\"a\":1,\"a\":[1e999]}}")
@@ -23,7 +23,7 @@ test "Cargo: dependency tables, dotted keys, targets and workspace dependencies"
     let text = "\n[dependencies]\ntokio = \"1\"\nrenamed-serde = { package = \"serde\", version = \"1\" }\n\n[dev-dependencies.pretty_assertions]\nversion = \"1\"\n\n[build-dependencies]\ncc = \"1\"\n\n[target.'cfg(unix)'.dependencies]\naxum = \"0.8\"\n\n[workspace.dependencies]\nactix-web = \"4\"\n\n[workspace.dependencies.tracing]\nversion = \"0.1\"\n\n[package.metadata.dependencies]\nserde_json = \"1\"\n"
     let found = try cargo_dependencies(text)
     match found {
-        .Ok(names) => assert listed(names.clone()) == "actix-web,axum,cc,pretty_assertions,serde,tokio,tracing",
+        .Ok(names) => assert listed(names) == "actix-web,axum,cc,pretty_assertions,serde,tokio,tracing",
         .Err(_) => assert false,
     }
 }
@@ -32,7 +32,7 @@ test "pyproject: the dependency containers" {
     let text = "\n[project]\ndependencies = [\"Django>=5\", \"FastAPI[standard] ~= 0.115\"]\n\n[project.optional-dependencies]\ntest = [\"PyTest>=8\"]\n\n[dependency-groups]\nlint = [\"Ruff==0.12\"]\n\n[build-system]\nrequires = [\"setuptools>=75\"]\n\n[tool.poetry.dependencies]\npython = \"^3.13\"\nFlask = \"^3\"\n\n[tool.poetry.group.dev.dependencies]\nBlack = \"^25\"\n\n[tool.pdm.dev-dependencies]\ndocs = [\"mkdocs>=1\"]\n\n[tool.uv]\ndev-dependencies = [\"httpx>=0.28\"]\n\n[tool.hatch.envs.default]\ndependencies = [\"coverage[toml]\"]\n\n[tool.unrelated]\ndependencies = [\"homeassistant\"]\n"
     let found = try pyproject_dependencies(text)
     match found {
-        .Ok(names) => assert listed(names.clone()) == "black,coverage,django,fastapi,flask,httpx,mkdocs,pytest,ruff,setuptools",
+        .Ok(names) => assert listed(names) == "black,coverage,django,fastapi,flask,httpx,mkdocs,pytest,ruff,setuptools",
         .Err(_) => assert false,
     }
 }
@@ -41,7 +41,7 @@ test "pyproject: malformed containers are ignored, valid ones kept" {
     let text = "\n[project]\ndependencies = \"Django\"\n\n[project.optional-dependencies]\ntest = [\"PyTest>=8\", 42]\n\n[tool.uv]\ndev-dependencies = { ruff = \"0.12\" }\n"
     let found = try pyproject_dependencies(text)
     match found {
-        .Ok(names) => assert listed(names.clone()) == "pytest",
+        .Ok(names) => assert listed(names) == "pytest",
         .Err(_) => assert false,
     }
 }
@@ -56,7 +56,7 @@ test "Pipfile: the package tables" {
     let text = "\n[packages]\nDjango = \"*\"\nhome_assistant = { version = \"*\", extras = [\"recommended\"] }\n\n[dev-packages]\nPyTest = \"*\"\n\n[scripts]\nruff = \"ruff check\"\n"
     let found = try pipfile_dependencies(text)
     match found {
-        .Ok(names) => assert listed(names.clone()) == "django,home-assistant,pytest",
+        .Ok(names) => assert listed(names) == "django,home-assistant,pytest",
         .Err(_) => assert false,
     }
 }

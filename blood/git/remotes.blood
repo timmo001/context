@@ -169,7 +169,7 @@ pub fn parse_github_repository(url: str) -> Option<str> {
     let parts: Vec<str> = Vec.new()
     for part in path.split("/") {
         if part.is_empty() { continue }
-        if parts.len() == 2 || !all_name(part.clone()) { return .None }
+        if parts.len() == 2 || !all_name(part) { return .None }
         parts.push(part.clone())
     }
     if parts.len() != 2 { return .None }
