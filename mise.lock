@@ -63,74 +63,74 @@ url = "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-windows-x
 url_api = "https://api.github.com/repos/oven-sh/bun/releases/assets/900962348"
 
 [[tools."github:anomalyco/blood"]]
-version = "0.0.19"
+version = "0.0.30"
 backend = "github:anomalyco/blood"
-specifiers = ["0.0.19"]
+specifiers = ["0.0.30"]
 
 [tools."github:anomalyco/blood"."platforms.linux-arm64"]
-checksum = "sha256:248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816015"
+checksum = "sha256:db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444485"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.linux-arm64-musl"]
-checksum = "sha256:248d179c4d42c238a05ab8508b5de2c9ee32782290532274e8056393e46d1e90"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-arm64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816015"
+checksum = "sha256:db755c912a1de54152ba1cb7bebcc0cf7266356416df4f29e650df3bae96a387"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-arm64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444485"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.linux-x64"]
-checksum = "sha256:1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816013"
+checksum = "sha256:634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444486"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.linux-x64-baseline"]
-checksum = "sha256:1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816013"
+checksum = "sha256:634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444486"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.linux-x64-musl"]
-checksum = "sha256:1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816013"
+checksum = "sha256:634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444486"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.linux-x64-musl-baseline"]
-checksum = "sha256:1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-linux-x86_64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816013"
+checksum = "sha256:634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-linux-x86_64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444486"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.macos-arm64"]
-checksum = "sha256:7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-macos-arm64.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816011"
+checksum = "sha256:302e8fa1c7cdf15822870f8c4577eb7fd1f4796f06beedba6f545f2ac55007ed"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-macos-arm64.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444487"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.macos-x64"]
-checksum = "sha256:b67bae8d11828fb81e14010876703fbb20bd1e96e365e47ca96e460a6f51b0a2"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/api-sigs.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816100"
+checksum = "sha256:e72857afe0b6e6e87a836453528bdb83db4e0952a69839efc7a7d3db0930753a"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/api-sigs.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444550"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.macos-x64-baseline"]
-checksum = "sha256:b67bae8d11828fb81e14010876703fbb20bd1e96e365e47ca96e460a6f51b0a2"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/api-sigs.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816100"
+checksum = "sha256:e72857afe0b6e6e87a836453528bdb83db4e0952a69839efc7a7d3db0930753a"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/api-sigs.tar.gz"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444550"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.windows-x64"]
-checksum = "sha256:b67bae8d11828fb81e14010876703fbb20bd1e96e365e47ca96e460a6f51b0a2"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/api-sigs.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816100"
+checksum = "sha256:cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444488"
 provenance = "github-attestations"
 
 [tools."github:anomalyco/blood"."platforms.windows-x64-baseline"]
-checksum = "sha256:b67bae8d11828fb81e14010876703fbb20bd1e96e365e47ca96e460a6f51b0a2"
-url = "https://github.com/anomalyco/blood/releases/download/v0.0.19/api-sigs.tar.gz"
-url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/923816100"
+checksum = "sha256:cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec"
+url = "https://github.com/anomalyco/blood/releases/download/v0.0.30/blood-0.0.30-windows-x86_64.zip"
+url_api = "https://api.github.com/repos/anomalyco/blood/releases/assets/981444488"
 provenance = "github-attestations"
 
 [[tools.jactionlint]]

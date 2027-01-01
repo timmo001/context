@@ -3,9 +3,9 @@
 The `context` command line and MCP server: `git`, `stack`, `agent`, `mcp`,
 `help` and `completions`.
 
-It needs `blood` (pinned in `mise.toml`), Clang 16 or newer and `git`. Pull
-requests are read with `gh api graphql`, only for remotes on github.com; a run
-that needs no pull request never starts `gh`.
+It needs `blood` (pinned in `mise.toml`), Clang 16 or newer (18 on arm64) and
+`git`. Pull requests are read with `gh api graphql`, only for remotes on
+github.com; a run that needs no pull request never starts `gh`.
 
 The file list of `stack` comes from the `git` command. Blood's `git` package was
 tried and not kept: it never reads `core.excludesFile`, and it differed on split

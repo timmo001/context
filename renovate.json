@@ -9,7 +9,7 @@
       "allowedVersions": "<15"
     },
     {
-      "description": "Blood's version is also in blood/package.lock and .scripts/linux/PKGBUILD, which no updater can move. Update it by hand: mise.toml, mise.lock, `blood pkg lock` and the PKGBUILD's version and checksums.",
+      "description": "Blood's version is also in blood/package.lock and .scripts/linux/PKGBUILD, which no updater can move. Update it by hand: mise.toml, `mise lock`, `blood pkg update`, `blood rewrite --to <new> --from <old>` and the PKGBUILD's version and checksums.",
       "matchDepNames": ["anomalyco/blood", "github:anomalyco/blood"],
       "enabled": false
     },

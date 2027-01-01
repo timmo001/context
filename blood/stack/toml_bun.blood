@@ -109,8 +109,7 @@ priv fn table_id(mut ids: std.BTreeMap<str, u64>, parent: u64, key: str, index: 
     if index is .Some(i) { std.text.push_u64(mut name, i) }
     name.push("/")
     name.push(key)
-    let known: Option<u64> = if ids.get_view(name) is .Some(found) { .Some(found.to_owned()) } else { .None }
-    if known is .Some(id) { return id }
+    if ids.get_cloned(name) is .Some(id) { return id }
     let id = ids.len() + 1
     ids.insert(name, id)
     id

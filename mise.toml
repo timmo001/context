@@ -12,7 +12,7 @@ python = "3.15.2"
 jactionlint = "2.7.2"
 shellcheck = "0.12.0"
 # blood/package.lock and .scripts/linux/PKGBUILD pin the same release.
-"github:anomalyco/blood" = "0.0.19"
+"github:anomalyco/blood" = "0.0.30"
 
 [tasks.install]
 description = "Install context dependencies"

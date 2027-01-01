@@ -35,7 +35,7 @@ priv fn failure(tag: str, step: str, program: str, args: Vec<str>) -> Run {
 priv fn spawn_failure(kind: std.sys.IoKind, program: str, args: Vec<str>) -> Run {
     match kind {
         .NotFound => failure("NotFound", "spawn", program, args),
-        .Denied => failure("PermissionDenied", "spawn", program, args),
+        .Denied | .NotPermitted => failure("PermissionDenied", "spawn", program, args),
         .NotDir | .IsDir => failure("BadResource", "spawn", program, args),
         _ => failure("Unknown", "spawn", program, args),
     }

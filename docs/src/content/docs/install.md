@@ -49,7 +49,7 @@ sudo dnf install ./context-VERSION-1.ARCH.rpm
 ## Build Locally
 
 `context` is written in [Blood](https://github.com/anomalyco/blood). Building it
-needs Clang 16 or newer; mise installs the pinned Blood release.
+needs Clang 16 or newer (18 on arm64); mise installs the pinned Blood release.
 
 ```bash
 mise install

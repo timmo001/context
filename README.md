@@ -25,6 +25,6 @@ Red Hat 9.
 
 `context` is written in [Blood](https://github.com/anomalyco/blood), in
 [`blood/`](blood/README.md). For local development, run `mise install` and
-`mise run build` (which needs Clang 16 or newer), then use `dist/context`.
+`mise run build` (which needs Clang 16 or newer, or 18 on arm64), then use `dist/context`.
 
 The `@timmo001/effect-context` library is no longer developed.
